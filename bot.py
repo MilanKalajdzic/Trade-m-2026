@@ -158,8 +158,12 @@ def _print_advice(acc, outcomes, current, comps, k, horizon, stats) -> None:
               f"{o.expected_value:>13,.0f} {o.p10_value:>13,.0f} {o.cost:>9,.0f}")
     best = outcomes[0]
     hold = next(o for o in outcomes if o.allocation.name == "Hold (current)")
-    print(f"\nBest: {best.allocation.name} (BTC {best.allocation.w_btc:.0%}, ETH {best.allocation.w_eth:.0%}), "
-          f"{best.p_target - hold.p_target:+.1%} chance of top {k} vs holding.")
+    if best is hold:
+        print(f"\nBest: keep the current position (BTC {hold.allocation.w_btc:.0%}, ETH {hold.allocation.w_eth:.0%}). "
+              f"Nothing on the menu does better.")
+    else:
+        print(f"\nBest: {best.allocation.name} (BTC {best.allocation.w_btc:.0%}, ETH {best.allocation.w_eth:.0%}), "
+              f"{best.p_target - hold.p_target:+.1%} chance of top {k} vs holding.")
 
 
 def cmd_advise(args) -> None:
@@ -284,7 +288,8 @@ def main(argv=None) -> None:
         sp.add_argument("--target-rank", type=int, help="finish in the top K (default: 20 elimination, 3 final)")
         sp.add_argument("--hours-left", type=float, help="override time to the end of the round")
         sp.add_argument("--allow-short", action="store_true", help="include short positions (need a loan)")
-        sp.add_argument("--loan-nights", type=int, default=0, help="nights a short would be held (10%% each)")
+        sp.add_argument("--loan-nights", type=int, default=None,
+                        help="nights a short would pay 10%% interest (default: midnights before the end)")
         sp.add_argument("--view-btc", type=float, default=0.0, help="your expected BTC move to the end, e.g. 0.02")
         sp.add_argument("--view-eth", type=float, default=0.0, help="your expected ETH move to the end")
         sp.add_argument("--sims", type=int, default=20000)

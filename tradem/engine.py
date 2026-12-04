@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from .client import TradeMClient, TradeMError, find_wallets
-from .config import COINS, ROUNDS
+from .config import CET, COINS, ROUNDS
 from .executor import Holdings
 from .exposure import Panel, TeamExposure, estimate_exposures, parse_timeline
 from .market import Coinbase, MarketStats, price_asof
@@ -114,6 +114,22 @@ def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: dat
     return Field(panel, exposures, {c: float(at[c][-1]) for c in COINS})
 
 
+def midnights_between(start: datetime, hours: float, tz=CET) -> int:
+    """How many 00:00 (Polish time) fall after start and up to start + hours.
+
+    A loan pays a day of interest at each one, so this is how many nights a short held
+    to the end of the round would pay for.
+    """
+    end = start + timedelta(hours=max(hours, 0.0))
+    local = start.astimezone(tz)
+    midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    count = 0
+    while midnight <= end:
+        count += 1
+        midnight += timedelta(days=1)
+    return count
+
+
 def hours_left(round_name: str, now: datetime | None = None) -> float:
     end = ROUNDS[round_name]["end"]
     if os.environ.get("ROUND_END"):
@@ -142,7 +158,10 @@ def to_competitors(field: Field, me_id: str | None, prices_now: dict[str, float]
 
 def advise(account: Account, field: Field, me_id: str | None, stats: MarketStats, *, target_rank: int,
            horizon_h: float, allow_short: bool = False, view_btc: float = 0.0, view_eth: float = 0.0,
-           n_sims: int = 20000, loan_nights: int = 0) -> tuple[list[Outcome], Allocation, list[Competitor]]:
+           n_sims: int = 20000, loan_nights: int | None = None,
+           now: datetime | None = None) -> tuple[list[Outcome], Allocation, list[Competitor]]:
+    if loan_nights is None:
+        loan_nights = midnights_between(now or datetime.now(timezone.utc), horizon_h)
     competitors = to_competitors(field, me_id, account.prices)
     wb, we = account.weights
     current = Allocation("Hold (current)", round(wb, 4), round(we, 4))

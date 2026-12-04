@@ -55,6 +55,19 @@ def test_find_me(monkeypatch):
     assert engine.find_me(ranking, None) == "ACC"
 
 
+@pytest.mark.parametrize("start,hours,nights", [
+    ((2026, 12, 10, 14, 0, 0), 2, 0),      # afternoon, 2 hours left
+    ((2026, 12, 10, 14, 0, 0), 24, 1),     # crosses one midnight
+    ((2026, 12, 10, 23, 59, 59), 24, 1),   # one second before midnight
+    ((2026, 12, 11, 0, 0, 0), 23.99, 0),   # starting exactly at midnight does not count it
+    ((2026, 12, 7, 0, 0, 0), 119.99, 4),   # a full round: 4 midnights inside it
+])
+def test_midnights_between(start, hours, nights):
+    from datetime import datetime
+    from tradem.config import CET
+    assert engine.midnights_between(datetime(*start, tzinfo=CET), hours) == nights
+
+
 def test_competitor_values_roll_forward_to_now():
     exps = [
         TeamExposure("me", "Us", 1_000_000, 0.0, 0.0, 1.0, 0.0, 30),
