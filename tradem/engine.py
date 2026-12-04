@@ -1,6 +1,7 @@
 """Glue between the platform, market data, the exposure estimator and the optimizer."""
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -9,10 +10,15 @@ import numpy as np
 
 from .client import TradeMClient, TradeMError, find_wallets
 from .config import CET, COINS, ROUNDS
+from .events import Event, events_between, extra_variance
 from .executor import Holdings
 from .exposure import Panel, TeamExposure, estimate_exposures, parse_timeline
-from .market import Coinbase, MarketStats, price_asof
-from .tournament import Allocation, Competitor, Outcome, default_candidates, evaluate
+from .market import DEFAULT_STATS, Coinbase, MarketStats, fetch_hourly, price_asof, realized_stats
+from .shorts import parse_loans
+from .signals import View, ewma_vol, trend_score, view_from_score
+from .tournament import Allocation, Competitor, Outcome, default_candidates, evaluate, switch_rate
+
+log = logging.getLogger(__name__)
 
 
 def load_env(path: str = ".env") -> None:
@@ -72,7 +78,16 @@ def load_account(client: TradeMClient, account_id: str | None = None) -> Account
     if account_id is None:
         account_id = next((w["accountId"] for w in wallets.values() if w.get("accountId")), None)
     prices = {c: client.rate(c) for c in COINS}
-    holdings = Holdings(wallets["USD"]["balance"], wallets["BTC"]["balance"], wallets["ETH"]["balance"])
+    debt = {"BTC": 0.0, "ETH": 0.0}
+    if account_id:
+        try:
+            for loan in parse_loans(client.loans(account_id)):
+                if loan.active and loan.coin in debt:
+                    debt[loan.coin] += loan.remaining
+        except Exception as exc:
+            log.warning("could not read loans, assuming none: %s", exc)
+    holdings = Holdings(wallets["USD"]["balance"], wallets["BTC"]["balance"], wallets["ETH"]["balance"],
+                        debt["BTC"], debt["ETH"])
     return Account(account_id, wallets, holdings, prices)
 
 
@@ -149,23 +164,83 @@ def to_competitors(field: Field, me_id: str | None, prices_now: dict[str, float]
         re = prices_now["ETH"] / field.snapshot_prices["ETH"] - 1.0
     out = []
     for e in exps:
-        wb, we = e.current_weights() if np.isfinite(e.w_btc) and np.isfinite(e.w_eth) else fill
+        known = np.isfinite(e.w_btc) and np.isfinite(e.w_eth)
+        wb, we = e.current_weights() if known else fill
         idio = e.idio_vol_h if np.isfinite(e.idio_vol_h) else 0.0
         value_now = e.value * (1.0 + wb * rb + we * re)
-        out.append(Competitor(e.team_id, e.name, value_now, float(wb), float(we), float(idio)))
+        w_sd = e.w_sd if known and np.isfinite(e.w_sd) else (0.0 if e.static else 0.3)
+        if e.moved:
+            w_sd = max(w_sd, 0.2)
+        out.append(Competitor(e.team_id, e.name, value_now, float(wb), float(we), float(idio),
+                              switch_rate_h=switch_rate(e.changes, e.hours_observed, e.static), w_sd=float(w_sd)))
     return out
 
 
-def advise(account: Account, field: Field, me_id: str | None, stats: MarketStats, *, target_rank: int,
-           horizon_h: float, allow_short: bool = False, view_btc: float = 0.0, view_eth: float = 0.0,
-           n_sims: int = 20000, loan_nights: int | None = None,
-           now: datetime | None = None) -> tuple[list[Outcome], Allocation, list[Competitor]]:
+@dataclass
+class MarketContext:
+    """Volatility, correlation and trend for the optimizer, from the last few weeks of prices."""
+    stats: MarketStats
+    scores: dict[str, float]     # trend score per coin
+    vols: dict[str, float]       # hourly volatility per coin (one-week half-life)
+
+    def views(self, horizon_h: float) -> dict[str, View]:
+        return {c: view_from_score(self.scores[c], self.vols[c], horizon_h, c) for c in COINS}
+
+
+def market_context(cb: Coinbase, now: datetime | None = None, days: int = 35) -> MarketContext:
+    _, btc, eth = fetch_hourly(cb, days, now)
+    stats = realized_stats(btc[-169:], eth[-169:])
+    return MarketContext(
+        stats=stats,
+        scores={"BTC": trend_score(btc), "ETH": trend_score(eth)},
+        vols={"BTC": ewma_vol(np.log(btc)), "ETH": ewma_vol(np.log(eth))},
+    )
+
+
+def fallback_context() -> MarketContext:
+    s = DEFAULT_STATS
+    return MarketContext(s, {"BTC": 0.0, "ETH": 0.0}, {"BTC": s.vol_btc_h, "ETH": s.vol_eth_h})
+
+
+@dataclass
+class Advice:
+    outcomes: list[Outcome]          # best first
+    current: Allocation
+    competitors: list[Competitor]
+    views: dict[str, float]          # expected move per coin to the end of the round
+    view_source: str                 # "trend signal", "manual" or "none"
+    events: list[Event]              # scheduled events inside the horizon
+    loan_nights: int
+
+    @property
+    def best(self) -> Outcome:
+        return self.outcomes[0]
+
+    @property
+    def hold(self) -> Outcome:
+        return next(o for o in self.outcomes if o.allocation.name == "Hold (current)")
+
+
+def advise(account: Account, field: Field, me_id: str | None, ctx: MarketContext, *, target_rank: int,
+           horizon_h: float, allow_short: bool = False, view_btc: float | None = None,
+           view_eth: float | None = None, use_signal: bool = True, use_events: bool = True,
+           n_sims: int = 20000, loan_nights: int | None = None, now: datetime | None = None) -> Advice:
+    now = now or datetime.now(timezone.utc)
     if loan_nights is None:
-        loan_nights = midnights_between(now or datetime.now(timezone.utc), horizon_h)
+        loan_nights = midnights_between(now, horizon_h)
+    if view_btc is not None or view_eth is not None:
+        views, source = {"BTC": view_btc or 0.0, "ETH": view_eth or 0.0}, "manual"
+    elif use_signal:
+        views, source = {c: v.expected_return for c, v in ctx.views(horizon_h).items()}, "trend signal"
+    else:
+        views, source = {"BTC": 0.0, "ETH": 0.0}, "none"
+    events = events_between(now, horizon_h) if use_events else []
+    extra = extra_variance(now, horizon_h) if use_events else (0.0, 0.0)
     competitors = to_competitors(field, me_id, account.prices)
     wb, we = account.weights
     current = Allocation("Hold (current)", round(wb, 4), round(we, 4))
     candidates = default_candidates(current, competitors, target_rank, allow_short=allow_short)
-    outcomes = evaluate(account.value, current, candidates, competitors, target_rank, horizon_h, stats,
-                        n_sims=n_sims, view_btc=view_btc, view_eth=view_eth, loan_nights=loan_nights)
-    return outcomes, current, competitors
+    outcomes = evaluate(account.value, current, candidates, competitors, target_rank, horizon_h, ctx.stats,
+                        n_sims=n_sims, view_btc=views["BTC"], view_eth=views["ETH"], loan_nights=loan_nights,
+                        extra_var=extra)
+    return Advice(outcomes, current, competitors, views, source, events, loan_nights)

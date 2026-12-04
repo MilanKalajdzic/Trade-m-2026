@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Monte Carlo Casino: command line tool for the trade'm 2026 competition.
 
-  python bot.py demo                     try everything on a fake leaderboard (no login)
-  python bot.py discover                 sign in and dump raw API answers (run this first)
-  python bot.py status                   holdings, value, weights, rank
-  python bot.py field                    estimated BTC/ETH exposure of every team
-  python bot.py advise                   best position for finishing in the top K
-  python bot.py rebalance --eth 1        move to target weights (dry run unless --live)
-  python bot.py watch                    advise every 10 minutes (and trade with --auto --live)
+No login needed:
+  python bot.py demo        try field + advice on a fake leaderboard with real prices
+  python bot.py signal      trend, volatility, expected moves and upcoming events
+  python bot.py backtest    replay 4 years of 5-day rounds against a simulated field
+
+With your trade'm login (.env):
+  python bot.py discover    sign in and dump raw API answers (run this first)
+  python bot.py status      holdings, value, weights, open short, rank
+  python bot.py field       estimated BTC/ETH exposure of every team
+  python bot.py advise      best position for finishing in the top K
+  python bot.py rebalance   move to target weights, e.g. --eth 1 (dry run unless --live)
+  python bot.py short       open a short with a loan, e.g. --coin ETH --weight 0.5
+  python bot.py cover       close the open short
+  python bot.py watch       advise every 10 minutes; trade with --auto --live
 
 Trading is a dry run unless you pass --live. Create a file named STOP to block all trades.
 """
@@ -22,10 +29,16 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
+
 from tradem import engine
-from tradem.config import ROUNDS
-from tradem.executor import Executor, plan_rebalance
-from tradem.market import DEFAULT_STATS, Coinbase, fetch_stats
+from tradem.alerts import Alerter
+from tradem.autopilot import Settings, decide, sleep_seconds
+from tradem.config import CET, MIN_TRADE_USD, ROUNDS
+from tradem.events import EVENTS, events_between
+from tradem.executor import Executor, Holdings, plan_rebalance
+from tradem.market import Coinbase, fetch_hourly
+from tradem.shorts import ShortDesk, minutes_to_midnight
 
 LOG_DIR = "logs"
 
@@ -34,24 +47,154 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _stats(cb: Coinbase):
-    try:
-        return fetch_stats(cb)
-    except Exception as exc:  # network trouble should not stop advice
-        print(f"(could not fetch market stats, using defaults: {exc})")
-        return DEFAULT_STATS
-
-
 def _pct(x: float) -> str:
     return f"{x:7.1%}" if x == x else "    n/a"
 
 
-# --------------------------------------------------------------------- commands
+def _context(cb: Coinbase) -> engine.MarketContext:
+    try:
+        return engine.market_context(cb)
+    except Exception as exc:  # network trouble should not stop advice
+        print(f"(could not fetch market data, using defaults and no trend view: {exc})")
+        return engine.fallback_context()
+
+
+def _cet(dt: datetime) -> str:
+    return dt.astimezone(CET).strftime("%a %d %b %H:%M")
+
+
+# ------------------------------------------------------------------ printing
+def _print_advice(value: float, advice: engine.Advice, k: int, horizon: float, ctx: engine.MarketContext) -> None:
+    cur = advice.current
+    print(f"Value ${value:,.2f}  now: BTC {cur.w_btc:.0%} / ETH {cur.w_eth:.0%}  | {len(advice.competitors)} competitors "
+          f"| {horizon:.1f} h left | target: top {k}")
+    print(f"Market: {ctx.stats.describe()}")
+    print(f"Views ({advice.view_source}): BTC {advice.views['BTC']:+.2%}, ETH {advice.views['ETH']:+.2%} by the end")
+    if advice.events:
+        print("Events before the end: " + "; ".join(f"{e.name} ({_cet(e.time)})" for e in advice.events))
+    if any(not o.allocation.is_long_only for o in advice.outcomes):
+        print(f"Shorts: {advice.loan_nights} midnight(s) before the end, each priced as rolling the loan (2.5%)")
+    print()
+    print(f"{'position':<34} {'P(top ' + str(k) + ')':>10} {'P(1st)':>7} {'E[rank]':>8} {'E[value]':>13} {'bad case':>13} {'cost':>9}")
+    for o in advice.outcomes:
+        print(f"{o.allocation.name[:34]:<34} {o.p_target:>10.1%} {o.p_first:>7.1%} {o.expected_rank:>8.1f} "
+              f"{o.expected_value:>13,.0f} {o.p10_value:>13,.0f} {o.cost:>9,.0f}")
+    best, hold = advice.best, advice.hold
+    if best is hold:
+        print(f"\nBest: keep the current position (BTC {hold.allocation.w_btc:.0%}, ETH {hold.allocation.w_eth:.0%}). "
+              "Nothing on the menu does better.")
+    else:
+        print(f"\nBest: {best.allocation.name} (BTC {best.allocation.w_btc:.0%}, ETH {best.allocation.w_eth:.0%}), "
+              f"{best.p_target - hold.p_target:+.1%} chance of top {k} vs holding.")
+
+
+def _print_field(field, me_id) -> None:
+    print(f"{'#':>3}  {'team':<28} {'value':>14} {'BTC':>7} {'ETH':>7} {'total':>7} {'last 1h':>7} {'trades':>6}")
+    for i, e in enumerate(field.exposures, 1):
+        mark = "*" if e.team_id == me_id else " "
+        note = "  idle" if e.static else ("  <- just traded?" if e.moved else "")
+        print(f"{i:>3}{mark} {e.name[:28]:<28} {e.value:>14,.0f} {_pct(e.w_btc)} {_pct(e.w_eth)} {_pct(e.total)} "
+              f"{_pct(e.recent_total)} {e.changes:>6}{note}")
+
+
+# ------------------------------------------------------------ no-login commands
+def cmd_demo(args) -> None:
+    from tradem.demo import DemoPlatform
+
+    cb = Coinbase()
+    print(f"Fake leaderboard: {args.teams} teams on the last {args.hours:g} hours of real Coinbase prices.\n")
+    demo = DemoPlatform(cb, hours=args.hours, n_teams=args.teams)
+    field = engine.build_field(demo, cb, hours=args.hours)
+    print(f"{'team':<34} {'value':>12} {'est BTC':>8} {'est ETH':>8} {'last 1h':>8} {'true BTC':>9} {'true ETH':>9}")
+    for e in field.exposures:
+        tb, te = demo.truth[e.team_id]
+        mark = "*" if e.team_id == demo.me else " "
+        moved = "  <- just traded?" if e.moved else ""
+        print(f"{mark}{e.name[:33]:<33} {e.value:>12,.0f} {_pct(e.w_btc)}  {_pct(e.w_eth)}  {_pct(e.recent_total)}  "
+              f"{tb:>8.0%}  {te:>8.0%}{moved}")
+    ctx = _context(cb)
+    acc = engine.Account("demo", {}, Holdings(float(demo.values[demo.me][-1]), 0.0, 0.0), demo.prices_now())
+    k = args.target_rank or ROUNDS[args.round]["target_rank"]
+    horizon = args.hours_left if args.hours_left is not None else 24.0
+    advice = engine.advise(acc, field, demo.me, ctx, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
+                           view_btc=args.view_btc, view_eth=args.view_eth, use_signal=not args.no_signal,
+                           use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights)
+    print(f"\n'*' = us (in cash). Advice with {horizon:g} hours left:\n")
+    _print_advice(acc.value, advice, k, horizon, ctx)
+
+
+def cmd_signal(args) -> None:
+    cb = Coinbase()
+    ctx = engine.market_context(cb)
+    left = engine.hours_left(args.round)
+    print(f"Market now ({_cet(_now())} Polish time)\n")
+    for coin in ("BTC", "ETH"):
+        price = cb.spot(coin)
+        v24 = ctx.views(24)[coin]
+        vend = ctx.views(left)[coin] if left > 0 else None
+        print(f"{coin}  ${price:,.2f}")
+        print(f"   trend score {ctx.scores[coin]:+.2f} ({v24.describe().split('(')[1].split(')')[0]}), "
+              f"volatility {ctx.vols[coin] * np.sqrt(24):.2%} per day")
+        print(f"   expected move: {v24.expected_return:+.2%} over 24h"
+              + (f", {vend.expected_return:+.2%} to the end of the {args.round} round ({left:.0f}h)" if vend else ""))
+    print(f"\n{ctx.stats.describe()} (last 7 days)")
+    print("\nHow to read this: uptrends have tended to continue; downtrends have not, reliably")
+    print("(they bounced in 2023-24 and kept falling in 2025-26). The expected moves are small on")
+    print("purpose. Volatility matters more: it sets how far teams can spread apart.")
+    upcoming = events_between(_now(), 24 * 21)
+    if upcoming:
+        print("\nScheduled events (Polish time):")
+        for e in upcoming:
+            print(f"   {_cet(e.time)}  {e.name}  (typical extra move: BTC {e.move_btc:.1%}, ETH {e.move_eth:.1%})")
+    print(f"\nNext loan interest charge (00:00 Polish time) in {minutes_to_midnight() / 60:.1f} hours.")
+
+
+def _hourly_data(days: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    path = os.path.join(LOG_DIR, f"hourly_{days}d.npz")
+    if os.path.exists(path) and time.time() - os.path.getmtime(path) < 6 * 3600:
+        d = np.load(path)
+        return d["t"], d["btc"], d["eth"]
+    print(f"Downloading {days} days of hourly prices from Coinbase (about a minute)...")
+    t, btc, eth = fetch_hourly(Coinbase(), days)
+    os.makedirs(LOG_DIR, exist_ok=True)
+    np.savez(path, t=t, btc=btc, eth=eth)
+    return t, btc, eth
+
+
+def cmd_backtest(args) -> None:
+    from tradem.backtest import run_backtest
+
+    t, btc, eth = _hourly_data(args.days)
+    final = args.round == "final"
+    field_size, k = (19, 3) if final else (59, 20)
+    print(f"Replaying 5-day rounds every {args.stride}h over {args.days} days: {field_size} simulated teams + us, "
+          f"target top {k}. This takes a few minutes.")
+
+    def progress(done, total):
+        if done % 10 == 0 or done == total:
+            print(f"  {done}/{total} rounds", flush=True)
+
+    results = run_backtest(t, btc, eth, field_size=field_size, target_rank=k, stride_h=args.stride,
+                           n_sims=args.sims, every_h=args.every, progress=progress)
+    trend = np.array(results[0].trend)
+    down, up = trend < -0.5, trend > 0.5
+    print(f"\n{len(trend)} rounds: {down.sum()} started in a downtrend, {up.sum()} in an uptrend.\n")
+    print(f"{'policy':<22}{'P(top ' + str(k) + ')':>10}{'downtrend':>11}{'uptrend':>9}{'median rank':>13}{'avg return':>12}{'trades':>8}")
+    for r in results:
+        print(f"{r.policy:<22}{r.p_top(k):>10.1%}{r.p_top(k, down):>11.1%}{r.p_top(k, up):>9.1%}"
+              f"{np.median(r.ranks):>13.0f}{np.mean(r.returns):>12.2%}{np.mean(r.trades):>8.1f}")
+    se = np.sqrt(0.25 / len(trend))
+    print(f"\nEach percentage is +-{se:.0%} (one standard error). Ties at exactly $1,000,000 count in our favor here;")
+    print("ask the organizers how the leaderboard breaks ties.")
+
+
+# ---------------------------------------------------------------- login commands
 def cmd_discover(args) -> None:
     client = engine.make_client()
     client.login()
     print("Signed in.\n")
     now = _now()
+    out: dict = {}
     calls = {
         "user": client.user,
         "wallets": client.wallets,
@@ -59,65 +202,53 @@ def cmd_discover(args) -> None:
         "rate_btc_raw": lambda: client.request("GET", "/ui/api/rates", params={"currencyId": "BTC", "type": "current"}),
         "timeline_last_2": lambda: client.ranking_timeline(now - timedelta(hours=1), now)[-2:],
     }
-    out = {}
     for name, fn in calls.items():
         try:
             out[name] = fn()
         except Exception as exc:
             out[name] = f"ERROR: {exc}"
         print(f"== {name}\n{json.dumps(out[name], indent=2, default=str)[:1500]}\n")
+    try:
+        acc = engine.load_account(client)
+        out["loans"] = client.loans(acc.account_id) if acc.account_id else "no account id"
+        print(f"== loans\n{json.dumps(out['loans'], indent=2, default=str)[:1500]}\n")
+        print(f"Parsed OK: account {acc.account_id}, value ${acc.value:,.2f}")
+    except Exception as exc:
+        print(f"Could not parse the account yet: {exc}")
     os.makedirs(LOG_DIR, exist_ok=True)
     path = os.path.join(LOG_DIR, "discover.json")
     with open(path, "w") as fh:
         json.dump(out, fh, indent=2, default=str)
-    print(f"Full answers saved to {path}. Do not share it publicly: it contains your wallet ids.")
-    try:
-        acc = engine.load_account(client)
-        print(f"\nParsed OK: account {acc.account_id}, value ${acc.value:,.2f}")
-    except Exception as exc:
-        print(f"\nCould not parse the account yet: {exc}")
+    print(f"\nFull answers saved to {path}. Do not share it publicly: it contains your wallet ids.")
 
 
 def cmd_status(args) -> None:
     client = engine.make_client()
     acc = engine.load_account(client)
+    h = acc.holdings
     wb, we = acc.weights
     print(f"Account {acc.account_id}")
-    print(f"  USD {acc.holdings.usd:>16,.2f}")
-    print(f"  BTC {acc.holdings.btc:>16.8f}  @ ${acc.prices['BTC']:,.2f}  ({wb:.1%})")
-    print(f"  ETH {acc.holdings.eth:>16.8f}  @ ${acc.prices['ETH']:,.2f}  ({we:.1%})")
+    print(f"  USD {h.usd:>16,.2f}")
+    print(f"  BTC {h.btc:>16.8f}  @ ${acc.prices['BTC']:,.2f}")
+    print(f"  ETH {h.eth:>16.8f}  @ ${acc.prices['ETH']:,.2f}")
+    if h.has_debt:
+        for coin, debt in (("BTC", h.debt_btc), ("ETH", h.debt_eth)):
+            if debt > 0:
+                print(f"  SHORT: owe {debt:.8f} {coin} (about ${debt * acc.prices[coin]:,.2f}). "
+                      f"Interest at 00:00 in {minutes_to_midnight() / 60:.1f} h: cover before then.")
+    print(f"  Exposure: BTC {wb:+.1%}, ETH {we:+.1%}")
     print(f"  Value ${acc.value:,.2f}  ({acc.value / 1e6 - 1:+.2%} vs start)")
     ranking = client.ranking()
     me = engine.find_me(ranking, acc.account_id)
     k = ROUNDS[args.round]["target_rank"]
     for i, entry in enumerate(ranking):
         if str(entry.get("id")) == me:
-            print(f"  Rank {i + 1} of {len(ranking)}")
+            print(f"  Rank {i + 1} of {len(ranking)} (target: top {k})")
     if len(ranking) >= k:
         cut = ranking[k - 1]
         print(f"  Cutoff (#{k}): {cut.get('name')} at ${float(cut.get('latestBaseCurrencyBalance') or cut.get('balance') or 0):,.2f}")
     if me is None:
         print("  (could not find our team on the leaderboard: set TRADEM_TEAM_ID or TRADEM_TEAM_NAME)")
-
-
-def _print_field(field, me_id) -> None:
-    print(f"{'#':>3}  {'team':<28} {'value':>14} {'BTC':>7} {'ETH':>7} {'total':>7} {'last 1h':>7} {'fit R2':>7} {'obs':>4}")
-    for i, e in enumerate(field.exposures, 1):
-        mark = "*" if e.team_id == me_id else " "
-        moved = "  <- just traded?" if e.moved else ""
-        print(f"{i:>3}{mark} {e.name[:28]:<28} {e.value:>14,.0f} {_pct(e.w_btc)} {_pct(e.w_eth)} {_pct(e.total)} "
-              f"{_pct(e.recent_total)} {(f'{e.r2:7.2f}' if e.r2 == e.r2 else '    n/a')} {e.n_obs:>4}{moved}")
-
-
-def _save_field(field) -> str:
-    os.makedirs(LOG_DIR, exist_ok=True)
-    path = os.path.join(LOG_DIR, f"field_{_now():%Y%m%d_%H%M}.csv")
-    with open(path, "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["team_id", "name", "value", "w_btc", "w_eth", "total", "recent_total", "r2", "idio_vol_h", "n_obs"])
-        for e in field.exposures:
-            w.writerow([e.team_id, e.name, e.value, e.w_btc, e.w_eth, e.total, e.recent_total, e.r2, e.idio_vol_h, e.n_obs])
-    return path
 
 
 def cmd_field(args) -> None:
@@ -133,71 +264,39 @@ def cmd_field(args) -> None:
     except Exception:
         pass
     _print_field(field, me)
-    print(f"\nSaved to {_save_field(field)}. '*' = us. Weights from the last {args.hours:g} hours of 10-minute snapshots.")
+    os.makedirs(LOG_DIR, exist_ok=True)
+    path = os.path.join(LOG_DIR, f"field_{_now():%Y%m%d_%H%M}.csv")
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["team_id", "name", "value", "w_btc", "w_eth", "total", "recent_total", "static", "changes", "w_sd"])
+        for e in field.exposures:
+            w.writerow([e.team_id, e.name, e.value, e.w_btc, e.w_eth, e.total, e.recent_total, e.static, e.changes, e.w_sd])
+    idle = sum(e.static for e in field.exposures)
+    print(f"\n'*' = us. {idle} idle teams (value never moved). Saved to {path}.")
 
 
-def _advise_once(client, cb, stats, args):
+def _advise_once(client, cb, ctx, args):
     acc = engine.load_account(client)
     field = engine.build_field(client, cb, hours=args.hours)
-    me = engine.find_me(client.ranking(), acc.account_id)
+    ranking = client.ranking()
+    me = engine.find_me(ranking, acc.account_id)
+    rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
     k = args.target_rank or ROUNDS[args.round]["target_rank"]
     horizon = args.hours_left if args.hours_left is not None else engine.hours_left(args.round)
-    outcomes, current, comps = engine.advise(
-        acc, field, me, stats, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
-        view_btc=args.view_btc, view_eth=args.view_eth, n_sims=args.sims, loan_nights=args.loan_nights)
-    return acc, outcomes, current, comps, k, horizon
-
-
-def _print_advice(acc, outcomes, current, comps, k, horizon, stats) -> None:
-    print(f"Value ${acc.value:,.2f}  now: BTC {current.w_btc:.0%} / ETH {current.w_eth:.0%}  "
-          f"| {len(comps)} competitors | {horizon:.1f} h left | target: top {k}")
-    print(f"Market: {stats.describe()}\n")
-    print(f"{'position':<34} {'P(top ' + str(k) + ')':>10} {'P(1st)':>7} {'E[rank]':>8} {'E[value]':>13} {'bad case':>13} {'cost':>9}")
-    for o in outcomes:
-        print(f"{o.allocation.name[:34]:<34} {o.p_target:>10.1%} {o.p_first:>7.1%} {o.expected_rank:>8.1f} "
-              f"{o.expected_value:>13,.0f} {o.p10_value:>13,.0f} {o.cost:>9,.0f}")
-    best = outcomes[0]
-    hold = next(o for o in outcomes if o.allocation.name == "Hold (current)")
-    if best is hold:
-        print(f"\nBest: keep the current position (BTC {hold.allocation.w_btc:.0%}, ETH {hold.allocation.w_eth:.0%}). "
-              f"Nothing on the menu does better.")
-    else:
-        print(f"\nBest: {best.allocation.name} (BTC {best.allocation.w_btc:.0%}, ETH {best.allocation.w_eth:.0%}), "
-              f"{best.p_target - hold.p_target:+.1%} chance of top {k} vs holding.")
+    advice = engine.advise(acc, field, me, ctx, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
+                           view_btc=args.view_btc, view_eth=args.view_eth, use_signal=not args.no_signal,
+                           use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights)
+    return acc, advice, k, horizon, rank, len(ranking)
 
 
 def cmd_advise(args) -> None:
     client = engine.make_client()
     cb = Coinbase()
-    stats = _stats(cb)
-    acc, outcomes, current, comps, k, horizon = _advise_once(client, cb, stats, args)
-    _print_advice(acc, outcomes, current, comps, k, horizon, stats)
-
-
-def cmd_demo(args) -> None:
-    from tradem.demo import DemoPlatform
-    from tradem.executor import Holdings
-
-    cb = Coinbase()
-    print(f"Fake leaderboard: {args.teams} teams on the last {args.hours:g} hours of real Coinbase prices.\n")
-    demo = DemoPlatform(cb, hours=args.hours, n_teams=args.teams)
-    field = engine.build_field(demo, cb, hours=args.hours)
-    print(f"{'team':<34} {'value':>12} {'est BTC':>8} {'est ETH':>8} {'last 1h':>8} {'true BTC':>9} {'true ETH':>9}")
-    for e in field.exposures:
-        tb, te = demo.truth[e.team_id]
-        mark = "*" if e.team_id == demo.me else " "
-        moved = "  <- just traded?" if e.moved else ""
-        print(f"{mark}{e.name[:33]:<33} {e.value:>12,.0f} {_pct(e.w_btc)}  {_pct(e.w_eth)}  {_pct(e.recent_total)}  "
-              f"{tb:>8.0%}  {te:>8.0%}{moved}")
-    stats = _stats(cb)
-    acc = engine.Account("demo", {}, Holdings(float(demo.values[demo.me][-1]), 0.0, 0.0), demo.prices_now())
-    k = args.target_rank or ROUNDS[args.round]["target_rank"]
-    horizon = args.hours_left if args.hours_left is not None else 24.0
-    outcomes, current, comps = engine.advise(
-        acc, field, demo.me, stats, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
-        view_btc=args.view_btc, view_eth=args.view_eth, n_sims=args.sims, loan_nights=args.loan_nights)
-    print(f"\n'*' = us (in cash). Advice with {horizon:g} hours left:\n")
-    _print_advice(acc, outcomes, current, comps, k, horizon, stats)
+    ctx = _context(cb)
+    acc, advice, k, horizon, rank, n = _advise_once(client, cb, ctx, args)
+    if rank:
+        print(f"We are rank {rank} of {n}.")
+    _print_advice(acc.value, advice, k, horizon, ctx)
 
 
 def _executor(client, acc, args) -> Executor:
@@ -205,6 +304,18 @@ def _executor(client, acc, args) -> Executor:
         return engine.load_account(client).holdings.usd
     return Executor(client, acc.wallets, live=args.live, max_trades_per_day=args.max_trades,
                     log_path=os.path.join(LOG_DIR, "trades.csv"), usd_balance=usd_balance)
+
+
+def _desk(client, acc, args) -> ShortDesk:
+    if not acc.account_id:
+        raise RuntimeError("no account id: set TRADEM_ACCOUNT_ID")
+    return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"))
+
+
+def _confirm(args, what: str) -> bool:
+    if not args.live or args.yes:
+        return True
+    return input(f"Type YES to {what}: ").strip() == "YES"
 
 
 def cmd_rebalance(args) -> None:
@@ -217,55 +328,113 @@ def cmd_rebalance(args) -> None:
     print("Plan:")
     for o in orders:
         print("  " + o.describe())
-    if args.live and not args.yes:
-        if input("Type YES to send these trades: ").strip() != "YES":
-            print("Cancelled.")
+    if _confirm(args, "send these trades"):
+        _executor(client, acc, args).execute(orders)
+
+
+def cmd_short(args) -> None:
+    client = engine.make_client()
+    acc = engine.load_account(client)
+    usd = args.usd if args.usd else args.weight * acc.value
+    print(f"Short {args.coin} worth ${usd:,.2f} ({usd / acc.value:.0%} of the portfolio):")
+    mins = minutes_to_midnight()
+    if mins < 120:
+        print(f"  Warning: interest is charged in {mins:.0f} minutes. Cover before 00:00 or wait until after it.")
+    if _confirm(args, "open this short"):
+        _desk(client, acc, args).open(args.coin, usd, acc.prices[args.coin.upper()], acc.holdings.usd, slippage=args.slippage)
+
+
+def cmd_cover(args) -> None:
+    client = engine.make_client()
+    acc = engine.load_account(client)
+    if _confirm(args, "close the short"):
+        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage)
+
+
+def _execute(client, acc, action, args, alerter: Alerter) -> None:
+    mode = "" if args.live else "[dry run] "
+    if action.kind in ("cover", "cover_then_rebalance"):
+        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage)
+        alerter.send(f"{mode}Closed the short: {action.reason}")
+        if action.kind == "cover":
             return
-    _executor(client, acc, args).execute(orders)
+        acc = engine.load_account(client)
+    target = action.target
+    if action.kind in ("rebalance", "cover_then_rebalance"):
+        orders = plan_rebalance(acc.holdings, acc.prices, target.w_btc, target.w_eth, band=args.band, slippage=args.slippage)
+        if orders:
+            print(f"Rebalancing to {target.name}:")
+            _executor(client, acc, args).execute(orders)
+            alerter.send(f"{mode}Moved to {target.name}: {action.reason}")
+    elif action.kind == "open_short":
+        crypto_usd = acc.holdings.btc * acc.prices["BTC"] + acc.holdings.eth * acc.prices["ETH"]
+        if crypto_usd >= MIN_TRADE_USD:
+            print("Selling longs first:")
+            _executor(client, acc, args).execute(plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0,
+                                                                slippage=args.slippage))
+            acc = engine.load_account(client)
+        coin = "BTC" if target.w_btc < 0 else "ETH"
+        size = -(target.w_btc if coin == "BTC" else target.w_eth)
+        print(f"Opening {target.name}:")
+        _desk(client, acc, args).open(coin, size * acc.value, acc.prices[coin], acc.holdings.usd, slippage=args.slippage)
+        alerter.send(f"{mode}Opened {target.name}: {action.reason}. It will be closed before 00:00.")
 
 
 def cmd_watch(args) -> None:
     client = engine.make_client()
     cb = Coinbase()
-    stats, stats_time = _stats(cb), time.time()
-    last_trade = 0.0
+    alerter = Alerter()
+    ctx, ctx_time = _context(cb), time.time()
+    settings = Settings(auto=args.auto, auto_cover=args.auto or args.auto_cover, allow_short=args.allow_short,
+                        min_edge=args.min_edge, cooldown_min=args.cooldown, guard_min=args.guard)
     os.makedirs(LOG_DIR, exist_ok=True)
     advice_log = os.path.join(LOG_DIR, "advice.csv")
-    print(f"Watching every {args.interval}s. Auto-trading: {'ON (LIVE)' if args.auto and args.live else 'off'}. Ctrl+C to stop.\n")
+    trading = "LIVE" if args.live else "dry run"
+    print(f"Watching every {args.interval}s. Auto-trading: {'on (' + trading + ')' if args.auto else 'off'}. "
+          f"Discord alerts: {'on' if alerter.enabled else 'off'}. Ctrl+C to stop.\n")
+    alerter.send(f"Watch started ({args.round}, auto-trading {'on, ' + trading if args.auto else 'off'}).")
+    last_trade, last_best, last_inside = 0.0, None, None
     while True:
+        has_loan = False
         try:
-            if time.time() - stats_time > 3600:
-                stats, stats_time = _stats(cb), time.time()
-            acc, outcomes, current, comps, k, horizon = _advise_once(client, cb, stats, args)
-            print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S}")
-            _print_advice(acc, outcomes, current, comps, k, horizon, stats)
-            best = outcomes[0]
-            hold = next(o for o in outcomes if o.allocation.name == "Hold (current)")
+            if time.time() - ctx_time > 3600:
+                ctx, ctx_time = _context(cb), time.time()
+            acc, advice, k, horizon, rank, n = _advise_once(client, cb, ctx, args)
+            has_loan = acc.holdings.has_debt
+            print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S}" + (f"  rank {rank}/{n}" if rank else ""))
+            _print_advice(acc.value, advice, k, horizon, ctx)
+            best, hold = advice.best, advice.hold
+            gain = best.p_target - hold.p_target
             new = not os.path.exists(advice_log)
             with open(advice_log, "a", newline="") as fh:
                 w = csv.writer(fh)
                 if new:
-                    w.writerow(["time", "value", "w_btc", "w_eth", "hours_left", "best", "best_w_btc", "best_w_eth", "p_best", "p_hold"])
-                w.writerow([_now().isoformat(), f"{acc.value:.2f}", current.w_btc, current.w_eth, f"{horizon:.2f}",
-                            best.allocation.name, best.allocation.w_btc, best.allocation.w_eth, f"{best.p_target:.4f}", f"{hold.p_target:.4f}"])
-            gain = best.p_target - hold.p_target
-            if args.auto and gain >= args.min_edge:
-                if not best.allocation.is_long_only:
-                    print(f"!! Best position needs a short ({best.allocation.name}). Do it by hand if you agree.")
-                elif time.time() - last_trade < args.cooldown * 60:
-                    print("(cooldown: not trading yet)")
-                else:
-                    orders = plan_rebalance(acc.holdings, acc.prices, best.allocation.w_btc, best.allocation.w_eth,
-                                            band=args.band, slippage=args.slippage)
-                    if orders:
-                        print(f"Rebalancing to {best.allocation.name} ({gain:+.1%} chance of top {k}):")
-                        _executor(client, acc, args).execute(orders)
-                        last_trade = time.time()
+                    w.writerow(["time", "value", "rank", "w_btc", "w_eth", "hours_left", "best", "p_best", "p_hold"])
+                w.writerow([_now().isoformat(), f"{acc.value:.2f}", rank, advice.current.w_btc, advice.current.w_eth,
+                            f"{horizon:.2f}", best.allocation.name, f"{best.p_target:.4f}", f"{hold.p_target:.4f}"])
+            if best.allocation.name != last_best:
+                alerter.send(f"Best position now: {best.allocation.name} ({best.p_target:.0%} chance of top {k}, "
+                             f"holding {hold.p_target:.0%}).")
+                last_best = best.allocation.name
+            if rank:
+                inside = rank <= k
+                if last_inside is not None and inside != last_inside:
+                    alerter.send(f"We are now rank {rank} of {n}: {'INSIDE' if inside else 'OUTSIDE'} the top {k}.")
+                last_inside = inside
+            action = decide(best.allocation, gain, has_loan, minutes_to_midnight(),
+                            (time.time() - last_trade) / 60.0, settings)
+            print(f"Action: {action.kind} ({action.reason})")
+            if action.kind == "alert":
+                alerter.send(f"WARNING: {action.reason}. Run: python bot.py cover --live", key="guard", cooldown_s=600)
+            elif action.kind != "none":
+                _execute(client, acc, action, args, alerter)
+                last_trade = time.time()
         except KeyboardInterrupt:
             raise
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
-        time.sleep(args.interval)
+            alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
+        time.sleep(sleep_seconds(args.interval, has_loan, minutes_to_midnight(), args.guard))
 
 
 # ------------------------------------------------------------------------ main
@@ -276,53 +445,77 @@ def main(argv=None) -> None:
     p.add_argument("--round", choices=sorted(ROUNDS), default=os.environ.get("TRADEM_ROUND", "elimination"))
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    def advice_args(sp):
+        sp.add_argument("--hours", type=float, default=6.0, help="leaderboard history for exposures (default 6)")
+        sp.add_argument("--target-rank", type=int, help="finish in the top K (default: 20 elimination, 3 final)")
+        sp.add_argument("--hours-left", type=float, help="override time to the end of the round")
+        sp.add_argument("--allow-short", action="store_true", help="include short positions (they need a loan)")
+        sp.add_argument("--loan-nights", type=int, default=None, help="midnights a short is held (default: counted)")
+        sp.add_argument("--view-btc", type=float, default=None, help="your own expected BTC move, e.g. -0.02")
+        sp.add_argument("--view-eth", type=float, default=None, help="your own expected ETH move")
+        sp.add_argument("--no-signal", action="store_true", help="ignore the trend signal (no market view)")
+        sp.add_argument("--no-events", action="store_true", help="ignore scheduled events (FOMC, CPI)")
+        sp.add_argument("--sims", type=int, default=20000)
+
+    def trade_args(sp):
+        sp.add_argument("--live", action="store_true", help="really send trades (default: dry run)")
+        sp.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+        sp.add_argument("--band", type=float, default=0.02, help="skip changes smaller than this weight (default 0.02)")
+        sp.add_argument("--slippage", type=float, default=0.005, help="max price move accepted (default 0.5%%)")
+        sp.add_argument("--max-trades", type=int, default=12, help="daily live trade budget")
+
+    d = sub.add_parser("demo", help="field + advice on a fake leaderboard (no login)")
+    advice_args(d)
+    d.add_argument("--teams", type=int, default=30, help="number of fake teams (default 30)")
+    d.set_defaults(fn=cmd_demo)
+
+    sub.add_parser("signal", help="trend, volatility and events (no login)").set_defaults(fn=cmd_signal)
+
+    b = sub.add_parser("backtest", help="replay historical rounds against a simulated field (no login)")
+    b.add_argument("--days", type=int, default=1460, help="history to use (default 1460 = 4 years)")
+    b.add_argument("--stride", type=int, default=120, help="hours between round starts (default 120)")
+    b.add_argument("--sims", type=int, default=1000, help="simulations per decision (default 1000)")
+    b.add_argument("--every", type=int, default=4, help="hours between optimizer decisions (default 4)")
+    b.set_defaults(fn=cmd_backtest)
+
     sub.add_parser("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
-    sub.add_parser("status", help="holdings, value and rank").set_defaults(fn=cmd_status)
+    sub.add_parser("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)
 
     f = sub.add_parser("field", help="estimated exposure of every team")
     f.add_argument("--hours", type=float, default=6.0, help="leaderboard history to use (default 6)")
     f.set_defaults(fn=cmd_field)
 
-    def advice_args(sp):
-        sp.add_argument("--hours", type=float, default=6.0, help="leaderboard history for exposures (default 6)")
-        sp.add_argument("--target-rank", type=int, help="finish in the top K (default: 20 elimination, 3 final)")
-        sp.add_argument("--hours-left", type=float, help="override time to the end of the round")
-        sp.add_argument("--allow-short", action="store_true", help="include short positions (need a loan)")
-        sp.add_argument("--loan-nights", type=int, default=None,
-                        help="nights a short would pay 10%% interest (default: midnights before the end)")
-        sp.add_argument("--view-btc", type=float, default=0.0, help="your expected BTC move to the end, e.g. 0.02")
-        sp.add_argument("--view-eth", type=float, default=0.0, help="your expected ETH move to the end")
-        sp.add_argument("--sims", type=int, default=20000)
-
     a = sub.add_parser("advise", help="best position for the top K")
     advice_args(a)
     a.set_defaults(fn=cmd_advise)
 
-    d = sub.add_parser("demo", help="try field + advise on a fake leaderboard (no login)")
-    advice_args(d)
-    d.add_argument("--teams", type=int, default=30, help="number of fake teams (default 30)")
-    d.set_defaults(fn=cmd_demo)
-
-    def trade_args(sp):
-        sp.add_argument("--live", action="store_true", help="really send trades (default: dry run)")
-        sp.add_argument("--band", type=float, default=0.02, help="skip changes smaller than this weight (default 0.02)")
-        sp.add_argument("--slippage", type=float, default=0.005, help="max price move accepted (default 0.5%%)")
-        sp.add_argument("--max-trades", type=int, default=12, help="daily live trade budget")
-
     r = sub.add_parser("rebalance", help="move to target weights")
     r.add_argument("--btc", type=float, default=0.0, help="target BTC weight, 0 to 1")
     r.add_argument("--eth", type=float, default=0.0, help="target ETH weight, 0 to 1")
-    r.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     trade_args(r)
     r.set_defaults(fn=cmd_rebalance)
+
+    s = sub.add_parser("short", help="borrow BTC or ETH and sell it")
+    s.add_argument("--coin", choices=["BTC", "ETH"], required=True)
+    size = s.add_mutually_exclusive_group(required=True)
+    size.add_argument("--usd", type=float, help="size in USD")
+    size.add_argument("--weight", type=float, help="size as a fraction of the portfolio, e.g. 0.5")
+    trade_args(s)
+    s.set_defaults(fn=cmd_short)
+
+    c = sub.add_parser("cover", help="buy back and repay the open short")
+    trade_args(c)
+    c.set_defaults(fn=cmd_cover)
 
     w = sub.add_parser("watch", help="advise in a loop, optionally trade")
     advice_args(w)
     trade_args(w)
     w.add_argument("--interval", type=int, default=600, help="seconds between runs (default 600)")
     w.add_argument("--auto", action="store_true", help="trade when the best position is clearly better")
-    w.add_argument("--min-edge", type=float, default=0.05, help="min gain in P(top K) before auto-trading (default 0.05)")
-    w.add_argument("--cooldown", type=float, default=60, help="minutes between auto trades (default 60)")
+    w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")
+    w.add_argument("--guard", type=float, default=20.0, help="minutes before midnight to close shorts (default 20)")
+    w.add_argument("--min-edge", type=float, default=0.05, help="min gain in P(top K) before trading (default 0.05)")
+    w.add_argument("--cooldown", type=float, default=60, help="minutes between trades (default 60)")
     w.set_defaults(fn=cmd_watch)
 
     args = p.parse_args(argv)

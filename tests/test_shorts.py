@@ -1,0 +1,118 @@
+from datetime import datetime
+
+import pytest
+
+from tradem.config import CET
+from tradem.executor import Holdings, plan_rebalance
+from tradem.shorts import (Loan, ShortDesk, active_loan, minutes_to_midnight, parse_loans, plan_close,
+                           plan_open)
+
+WALLETS = {"USD": {"id": "W_USD"}, "BTC": {"id": "W_BTC"}, "ETH": {"id": "W_ETH"}}
+RAW_LOANS = [
+    {"id": "old", "amount": "1.0", "paidAmount": "1.0", "closedAt": "2026-12-08T10:00:00Z", "currencyId": "btc"},
+    {"id": "L1", "amount": "100.0", "paidAmount": "20.0", "closedAt": None, "currencyId": "eth"},
+]
+
+
+def test_parse_loans_and_find_the_active_one():
+    loans = parse_loans({"data": RAW_LOANS})
+    assert [loan.active for loan in loans] == [False, True]
+    loan = active_loan(loans)
+    assert (loan.id, loan.coin, loan.remaining) == ("L1", "ETH", 80.0)
+
+
+def test_minutes_to_midnight_in_polish_time():
+    assert minutes_to_midnight(datetime(2026, 12, 9, 23, 40, tzinfo=CET)) == pytest.approx(20)
+    assert minutes_to_midnight(datetime(2026, 12, 9, 0, 0, tzinfo=CET)) == pytest.approx(24 * 60)
+
+
+def test_plan_open_and_close():
+    coins, sell = plan_open("ETH", 100_000, 2_000.0)
+    assert coins == 50.0 and sell.side == "SELL" and sell.amount_from_source == 50.0
+    loan = Loan("L", "ETH", 50.0, 0.0, False)
+    buy = plan_close(loan, coin_balance=0.0, price=2_000.0)
+    assert buy.side == "BUY" and buy.amount_from_source == pytest.approx(50 * 2000 * 1.0025 * 1.002, abs=0.01)
+    assert plan_close(loan, coin_balance=50.0, price=2_000.0) is None
+
+
+def test_short_shows_up_as_negative_exposure():
+    # Sold 50 borrowed ETH at 2000: USD went up by 100k, and we owe 50 ETH.
+    h = Holdings(1_100_000, 0.0, 0.0, debt_eth=50.0)
+    prices = {"BTC": 50_000.0, "ETH": 2_000.0}
+    assert h.value(prices) == pytest.approx(1_000_000)
+    assert h.weights(prices) == pytest.approx((0.0, -0.1))
+    with pytest.raises(ValueError, match="cover"):
+        plan_rebalance(h, prices, 0.5, 0.0)
+
+
+class FakeLoanClient:
+    def __init__(self, loans=None, allowed=1000.0):
+        self._loans = loans or []
+        self.allowed = allowed
+        self.calls = []
+
+    def loans(self, account_id):
+        return {"data": self._loans}
+
+    def allowed_loan_value(self, account_id, coin):
+        return {"data": {"allowedLoanValue": str(self.allowed), "takenLoanValue": "0"}}
+
+    def create_loan(self, account_id, amount, coin):
+        self.calls.append(("loan", amount, coin))
+        return {"ok": True}
+
+    def create_transaction(self, src, dst, amount, rate):
+        self.calls.append(("tx", src, dst, amount))
+        return {"transaction": {"state": "done"}}
+
+    def pay_off_loan(self, account_id, loan_id):
+        self.calls.append(("repay", loan_id))
+        return {"ok": True}
+
+
+def test_open_short_live_borrows_then_sells(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient()
+    ShortDesk(client, "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
+    assert client.calls[0] == ("loan", 50.0, "ETH")
+    assert client.calls[1] == ("tx", "W_ETH", "W_USD", 50.0)
+
+
+def test_open_short_dry_run_sends_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient()
+    ShortDesk(client, "ACC", WALLETS, live=False).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("kwargs,match", [
+    (dict(loans=RAW_LOANS), "already open"),
+    (dict(allowed=10.0), "allows at most"),
+])
+def test_open_short_refuses(tmp_path, monkeypatch, kwargs, match):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient(**kwargs)
+    with pytest.raises(RuntimeError, match=match):
+        ShortDesk(client, "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
+    assert not any(c[0] == "loan" for c in client.calls)
+
+
+def test_open_short_needs_usd_for_the_loan_fee(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError, match="2% loan fee"):
+        ShortDesk(FakeLoanClient(), "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=100.0)
+
+
+def test_close_buys_back_then_repays(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient(loans=RAW_LOANS)
+    assert ShortDesk(client, "ACC", WALLETS, live=True).close({"BTC": 50_000.0, "ETH": 2_000.0}, {"BTC": 0.0, "ETH": 0.0})
+    assert client.calls[0][:3] == ("tx", "W_USD", "W_ETH")
+    assert client.calls[1] == ("repay", "L1")
+
+
+def test_close_without_loan_does_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient()
+    assert not ShortDesk(client, "ACC", WALLETS, live=True).close({"BTC": 1.0, "ETH": 1.0}, {})
+    assert client.calls == []

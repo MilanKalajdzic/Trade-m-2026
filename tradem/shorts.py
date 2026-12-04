@@ -1,0 +1,192 @@
+"""Short selling through the platform's loans.
+
+How a short works here:
+  open:  borrow coins (2% fee, paid in USD when the loan is disbursed), then sell them for USD
+  close: buy back the coins still owed, then repay the loan
+Interest is 10% per day, charged at 00:00 Polish time. So a short should be closed before
+midnight and, if still wanted, opened again after it ("rolling" costs 2.5% a day, not 10%).
+`watch` closes shorts automatically before midnight when it is allowed to trade.
+
+The loan routes and fields come from the platform's web app code (loan objects look like
+{id, amount, paidAmount, closedAt, currencyId}). They have not been tested with a real
+account yet: try a tiny short first (python bot.py short --coin ETH --usd 20 --live, then
+python bot.py cover --live) before trusting it with size.
+"""
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .config import CET, FEE, LOAN_FEE, MIN_TRADE_USD
+from .executor import Order, append_trade_log, min_rate
+
+
+@dataclass
+class Loan:
+    id: str
+    coin: str
+    amount: float      # coins borrowed (may grow with interest)
+    paid: float        # coins repaid
+    closed: bool
+    raw: dict = field(default_factory=dict, repr=False)
+
+    @property
+    def remaining(self) -> float:
+        return max(0.0, self.amount - self.paid)
+
+    @property
+    def active(self) -> bool:
+        return not self.closed and self.remaining > 0
+
+
+def parse_loans(payload: Any) -> list[Loan]:
+    if isinstance(payload, dict):
+        payload = payload.get("loans") or payload.get("data") or []
+    loans = []
+    for x in payload or []:
+        if not isinstance(x, dict) or x.get("id") is None:
+            continue
+        try:
+            amount = float(x.get("amount") or 0.0)
+            paid = float(x.get("paidAmount") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        loans.append(Loan(str(x["id"]), str(x.get("currencyId") or "BTC").upper(), amount, paid,
+                          bool(x.get("closedAt")), x))
+    return loans
+
+
+def active_loan(loans: list[Loan]) -> Loan | None:
+    return next((loan for loan in loans if loan.active), None)
+
+
+def minutes_to_midnight(now: datetime | None = None) -> float:
+    """Minutes until the next 00:00 Polish time, when loan interest is charged."""
+    local = (now or datetime.now(timezone.utc)).astimezone(CET)
+    midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight - local).total_seconds() / 60.0
+
+
+def plan_open(coin: str, usd_notional: float, price: float, *, fee: float = FEE,
+              slippage: float = 0.005) -> tuple[float, Order]:
+    """Coins to borrow, and the sell order that turns them into USD."""
+    coins = math.floor(usd_notional / price * 1e8) / 1e8
+    return coins, Order("SELL", coin, coins, coins * price, min_rate("SELL", price, fee, slippage))
+
+
+def plan_close(loan: Loan, coin_balance: float, price: float, *, fee: float = FEE, slippage: float = 0.005,
+               buffer: float = 0.002) -> Order | None:
+    """The buy order needed before repaying, or None if the wallet already holds enough coins.
+
+    buffer buys a little extra, so a small price move between the two steps cannot leave
+    us a few satoshis short of the repayment.
+    """
+    need = loan.remaining - coin_balance
+    if need <= 0:
+        return None
+    usd = math.ceil(need * price * (1 + fee) * (1 + buffer) * 100) / 100
+    usd = max(usd, MIN_TRADE_USD)
+    return Order("BUY", loan.coin, usd, usd, min_rate("BUY", price, fee, slippage))
+
+
+def allowed_coins(payload: Any) -> float | None:
+    data = payload.get("data", payload) if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return float(data.get("allowedLoanValue"))
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class ShortDesk:
+    client: Any
+    account_id: str
+    wallets: dict[str, dict]
+    live: bool = False
+    kill_switch: str = "STOP"
+    log_path: str = "logs/trades.csv"
+
+    def _check_kill_switch(self) -> None:
+        if os.path.exists(self.kill_switch):
+            raise RuntimeError(f"kill switch is on: delete the file '{self.kill_switch}' to allow trading")
+
+    def loans(self) -> list[Loan]:
+        return parse_loans(self.client.loans(self.account_id))
+
+    def open(self, coin: str, usd_notional: float, price: float, usd_balance: float, *, slippage: float = 0.005) -> None:
+        """Borrow coins worth usd_notional and sell them."""
+        self._check_kill_switch()
+        coin = coin.upper()
+        if coin not in ("BTC", "ETH"):
+            raise ValueError("coin must be BTC or ETH")
+        if active_loan(self.loans()):
+            raise RuntimeError("a loan is already open (the platform allows one at a time): cover it first")
+        coins, sell = plan_open(coin, usd_notional, price, slippage=slippage)
+        if sell.usd_notional < MIN_TRADE_USD:
+            raise ValueError(f"short is too small: minimum trade is ${MIN_TRADE_USD:.0f}")
+        loan_fee = LOAN_FEE * coins * price
+        if usd_balance < loan_fee:
+            raise RuntimeError(f"need ${loan_fee:,.2f} USD for the 2% loan fee, have ${usd_balance:,.2f}")
+        allowed = allowed_coins(self.client.allowed_loan_value(self.account_id, coin))
+        if allowed is not None and coins > allowed:
+            raise RuntimeError(f"platform allows at most {allowed:.8f} {coin} on loan, asked for {coins:.8f}")
+        print(f"  1. borrow {coins:.8f} {coin} (about ${coins * price:,.2f}; 2% fee ${loan_fee:,.2f} from USD)")
+        print(f"  2. {sell.describe()}")
+        if not self.live:
+            print("  [dry run] nothing sent. Add --live to do it.")
+            append_trade_log(self.log_path, "DRY", "LOAN", coin, coins, coins * price, 0.0, "skipped")
+            return
+        try:
+            res = self.client.create_loan(self.account_id, coins, coin)
+        except Exception as exc:
+            append_trade_log(self.log_path, "LIVE", "LOAN", coin, coins, coins * price, 0.0, "error", str(exc))
+            raise
+        append_trade_log(self.log_path, "LIVE", "LOAN", coin, coins, coins * price, 0.0, "ok", str(res))
+        try:
+            res = self.client.create_transaction(self.wallets[coin]["id"], self.wallets["USD"]["id"], coins, sell.min_rate)
+        except Exception as exc:
+            append_trade_log(self.log_path, "LIVE", "SELL", coin, coins, sell.usd_notional, sell.min_rate, "error", str(exc))
+            raise RuntimeError(f"loan taken but the sell failed ({exc}). We hold the borrowed coins: "
+                               "retry the sell by hand or run cover.") from exc
+        append_trade_log(self.log_path, "LIVE", "SELL", coin, coins, sell.usd_notional, sell.min_rate, "ok", str(res))
+        print("  [live] short is open.")
+
+    def close(self, prices: dict[str, float], coin_balances: dict[str, float], *, slippage: float = 0.005) -> bool:
+        """Buy back what is owed and repay. Returns False if there was no open loan."""
+        self._check_kill_switch()
+        loan = active_loan(self.loans())
+        if loan is None:
+            print("  No open loan.")
+            return False
+        buy = plan_close(loan, coin_balances.get(loan.coin, 0.0), prices[loan.coin], slippage=slippage)
+        print(f"  Open loan {loan.id}: owe {loan.remaining:.8f} {loan.coin}")
+        if buy:
+            print(f"  1. {buy.describe()}")
+        print(f"  {'2' if buy else '1'}. repay the loan")
+        if not self.live:
+            print("  [dry run] nothing sent. Add --live to do it.")
+            return True
+        if buy:
+            try:
+                res = self.client.create_transaction(self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],
+                                                     buy.amount_from_source, buy.min_rate)
+            except Exception as exc:
+                append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, buy.amount_from_source, buy.usd_notional,
+                                 buy.min_rate, "error", str(exc))
+                raise
+            append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, buy.amount_from_source, buy.usd_notional,
+                             buy.min_rate, "ok", str(res))
+        try:
+            res = self.client.pay_off_loan(self.account_id, loan.id)
+        except Exception as exc:
+            append_trade_log(self.log_path, "LIVE", "REPAY", loan.coin, loan.remaining, 0.0, 0.0, "error", str(exc))
+            raise RuntimeError(f"bought the coins but the repayment failed ({exc}). Repay by hand in the app "
+                               "before midnight.") from exc
+        append_trade_log(self.log_path, "LIVE", "REPAY", loan.coin, loan.remaining, 0.0, 0.0, "ok", str(res))
+        print("  [live] short is closed.")
+        return True

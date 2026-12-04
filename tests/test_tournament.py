@@ -45,7 +45,8 @@ def test_switching_costs():
     assert switching_cost(v, Allocation("e", 0, 1), Allocation("b", 1, 0)) == pytest.approx(5000)
     # Short half the portfolio in ETH: 0.25% trading fee on 50% + 2% loan fee on 50%.
     assert switching_cost(v, CASH, Allocation("s", 0, -0.5)) == pytest.approx(1250 + 10000)
-    assert switching_cost(v, CASH, Allocation("s", 0, -0.5), loan_nights=1) == pytest.approx(1250 + 10000 + 50000)
+    # A night costs the cheaper of 10% interest and rolling the loan (2% + two 0.25% trades = 2.5%).
+    assert switching_cost(v, CASH, Allocation("s", 0, -0.5), loan_nights=1) == pytest.approx(1250 + 10000 + 12500)
 
 
 def test_simulated_market_matches_inputs():
@@ -65,4 +66,4 @@ def test_candidate_menu_copies_teams_at_the_cutoff():
     assert "Copy #3 T2" in names and "Copy #4 T3" in names
     assert not any(n.startswith("Short") for n in names)
     shorts = [a for a in default_candidates(CASH, comps, 3, allow_short=True) if a.name.startswith("Short")]
-    assert len(shorts) == 2 and all(not a.is_long_only for a in shorts)
+    assert len(shorts) == 4 and all(not a.is_long_only for a in shorts)   # BTC/ETH x 50%/100%

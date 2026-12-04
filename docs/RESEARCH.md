@@ -1,0 +1,83 @@
+# Research notes
+
+Everything here is reproducible: `python bot.py signal` and `python bot.py backtest`
+(add `--round final` for the finals format). Data: Coinbase hourly BTC-USD and ETH-USD,
+Dec 2022 to Dec 2026 (35,041 hours).
+
+## The market right now (Dec 4, 2026)
+
+| | Price | 30 days | 7 days | Trend score | Volatility |
+|---|---|---|---|---|---|
+| BTC | $48,100 | -40% | -20% | -2.06 (strong downtrend) | 4.2% per day |
+| ETH | $1,530 | -37% | -8% | -1.13 (downtrend) | 4.0% per day |
+
+## 1. Do trends predict the next days?
+
+Signal: return over a lookback, divided by volatility. Correlation with the forward return,
+first 60% of the data | last 40% (out of sample), non-overlapping samples:
+
+| Lookback | Next 24h (BTC) | Next 120h (BTC) | Next 24h (ETH) | Next 120h (ETH) |
+|---|---|---|---|---|
+| 1 hour | +0.006 / +0.014 | -0.139 / +0.057 | -0.017 / +0.006 | -0.143 / -0.031 |
+| 1 day | +0.022 / +0.038 | +0.025 / -0.010 | -0.006 / +0.041 | -0.016 / -0.019 |
+| 7 days | +0.034 / +0.080 | +0.016 / +0.053 | +0.018 / +0.052 | +0.032 / +0.036 |
+| 30 days | +0.029 / +0.073 | +0.069 / +0.104 | +0.044 / +0.074 | +0.109 / +0.097 |
+
+- **Short lookbacks (1 hour to 1 day) predict nothing.** With a 0.25% fee, fast trading loses.
+- **Longer trends (3 to 30 days) predict the next 1 to 5 days**, weakly (correlation 0.03 to 0.10)
+  but in both periods and both coins.
+
+## 2. Up and down are not the same
+
+Fitting up and down trends separately (pooled BTC + ETH, horizons 24 / 72 / 120h):
+
+| Period | Uptrend slope | Downtrend slope |
+|---|---|---|
+| First half | +0.230 (se 0.045) | **-0.150** (se 0.080): downtrends bounced |
+| Second half | +0.038 (se 0.057) | **+0.170** (se 0.054): downtrends continued |
+| All | **+0.158** (se 0.035) | +0.068 (se 0.045), not significant |
+
+Uptrends continue. Downtrends are a coin flip that changed sign between periods. In the
+weakest 10% of trend readings, BTC still went up over the next day 56% of the time: crashes
+pull the average down through fat tails, not through steady drift.
+
+**What the bot does with it:** half of each slope, capped at 0.3 standard deviations. Today
+that means an expected BTC move of about -0.3% per day: a tilt, not a bet.
+
+The ETH-vs-BTC spread has no reliable trend either (signs flip between periods), so the bot
+never bets on one coin beating the other.
+
+## 3. FOMC moves crypto
+
+Over 31 FOMC decisions (2023 to 2026), the 6 hours around the decision had an extra move of
+**1.66% (BTC) and 1.78% (ETH)** standard deviation on top of normal volatility. The optimizer
+adds this when an event falls before the end of the round. CPI is set to about 60% of that
+(an estimate, not measured).
+
+## 4. Tournament backtest
+
+Each 5-day window of history is a round. A simulated field trades it: 20% cash (idle),
+30% buy and hold (BTC, ETH or 50/50), 20% random daily traders, 15% trend followers,
+10% dip buyers, 5% gamblers. Then each of our policies plays the same round against the same
+field. 285 rounds, 58 starting in a downtrend and 89 in an uptrend. Each figure is +-3 points.
+
+| Policy | Elimination: top 20 of 60 | in downtrends | Finals: top 3 of 20 | in downtrends |
+|---|---|---|---|---|
+| Cash all round | 51.6% | 51.7% | 37.2% | 37.9% |
+| All-in ETH, hold | 38.6% | 37.9% | 25.3% | 29.3% |
+| Trend follower | 23.2% | 22.4% | 6.0% | 6.9% |
+| **Optimizer** | 51.9% | 50.0% | **40.4%** | 41.4% |
+| **Optimizer + shorts** | **53.7%** | **53.4%** | **40.4%** | **43.1%** |
+
+What we learned building it:
+
+- **Fees and bad timing make the average team lose.** Trend followers (4.4 trades a round)
+  finish last. Cash is a strong default because the field bleeds.
+- **Idle teams form a wall at exactly $1,000,000.** The first optimizer ignored that teams
+  which never trade stay at exactly $1M, and thought half of them would pass us. It gave up
+  winning ties and lost to plain cash. The fix: every team gets its own activity rate,
+  measured from the leaderboard history. Teams that never moved stay put in the simulation.
+- **The optimizer now beats every simple policy**, most clearly in the finals, and shorts help
+  in downtrends. It also trades rarely (0.2 to 0.5 times per round), so fees stay small.
+- **Caveat:** the field is our assumption, and ties at $1M count in our favor here. Ask the
+  organizers how ties are ranked.

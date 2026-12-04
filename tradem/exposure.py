@@ -75,6 +75,10 @@ class TeamExposure:
     idio_vol_h: float     # leftover noise per sqrt(hour), as a fraction of value
     n_obs: int
     recent_total: float = float("nan")   # total exposure from the last hour only
+    static: bool = False      # value never moved: idle team, or sitting in cash all along
+    changes: int = 0          # position changes seen in the history (hour by hour fits)
+    hours_observed: float = 0.0
+    w_sd: float = float("nan")   # standard error of the total exposure estimate
 
     @property
     def total(self) -> float:
@@ -132,6 +136,18 @@ def fit_exposure(y: np.ndarray, m: np.ndarray, s: np.ndarray, time_w: np.ndarray
     return float(b), float(d), float(np.sqrt(sigma2)), r2
 
 
+def count_changes(y: np.ndarray, m: np.ndarray, s: np.ndarray, *, block: int = 6, threshold: float = 0.35,
+                  tilt_prior_sd: float = 0.7) -> int:
+    """How many times the total exposure jumped between consecutive one-hour blocks."""
+    totals = []
+    for k in range(0, len(y) - block + 1, block):
+        sl = slice(k, k + block)
+        if np.sum(m[sl] ** 2) > 0:
+            b, _, _, _ = fit_exposure(y[sl], m[sl], s[sl], np.ones(block), tilt_prior_sd=tilt_prior_sd)
+            totals.append(b)
+    return int(np.sum(np.abs(np.diff(totals)) > threshold)) if len(totals) > 1 else 0
+
+
 def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
                        window: int = 36, half_life: float = 12.0, min_obs: int = 6,
                        tilt_prior_sd: float = 0.7, recent_obs: int = 6) -> list[TeamExposure]:
@@ -157,11 +173,18 @@ def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
         v = panel.values[:, j]
         y = v[1:] / v[:-1] - 1.0
         ok = np.isfinite(y) & np.isfinite(rb) & np.isfinite(re)
-        idx = np.flatnonzero(ok)[-window:]
-        last_value = v[np.isfinite(v)][-1] if np.any(np.isfinite(v)) else float("nan")
+        all_idx = np.flatnonzero(ok)
+        idx = all_idx[-window:]
+        finite_v = v[np.isfinite(v)]
+        last_value = finite_v[-1] if len(finite_v) else float("nan")
+        static = bool(len(finite_v) >= 2 and np.ptp(finite_v) == 0.0)
+        hours = len(all_idx) * step / 3600.0
+        changes = count_changes(y[all_idx], (rb[all_idx] + re[all_idx]) / 2.0, (re[all_idx] - rb[all_idx]) / 2.0,
+                                block=recent_obs, tilt_prior_sd=tilt_prior_sd) if not static else 0
         if len(idx) < min_obs:
             out.append(TeamExposure(team, panel.names.get(team, team), float(last_value),
-                                    float("nan"), float("nan"), float("nan"), float("nan"), int(len(idx))))
+                                    float("nan"), float("nan"), float("nan"), float("nan"), int(len(idx)),
+                                    static=static, changes=changes, hours_observed=hours))
             continue
         age = (len(idx) - 1) - np.arange(len(idx))
         tw = 0.5 ** (age / half_life)
@@ -172,6 +195,8 @@ def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
         b_recent, _, _, _ = fit_exposure(y[idx][recent], m[recent], s[recent], np.ones(len(m[recent])),
                                          tilt_prior_sd=tilt_prior_sd)
         recent_total = float(b_recent)
+        tw_n = tw / tw.mean()
+        se_total = resid / np.sqrt(max(float(np.sum(tw_n * m * m)), 1e-18))
         out.append(TeamExposure(
             team_id=team,
             name=panel.names.get(team, team),
@@ -182,6 +207,10 @@ def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
             idio_vol_h=resid * per_sqrt_hour,
             n_obs=int(len(idx)),
             recent_total=recent_total,
+            static=static,
+            changes=changes,
+            hours_observed=hours,
+            w_sd=0.0 if static else float(min(0.5, se_total + 0.05)),
         ))
     out.sort(key=lambda x: -x.value if np.isfinite(x.value) else float("inf"))
     return out

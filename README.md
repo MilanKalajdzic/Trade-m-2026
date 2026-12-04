@@ -1,103 +1,121 @@
 # Monte Carlo Casino
 
-Our toolkit for **Trade'M 2026**, the student crypto trading competition run by COMMON Polska,
-the University of Warsaw and IBM Poland. Every team gets $1,000,000 of virtual USD, can trade
-only BTC and ETH, and is ranked by portfolio value at the end of each 5-day round
-(top 20 go to the finals, top 3 win).
+Our bot for **Trade'M 2026**, the student crypto trading competition run by COMMON Polska, the
+University of Warsaw and IBM Poland. Every team gets $1,000,000 of virtual USD, can trade only
+BTC and ETH, and is ranked by portfolio value at the end of each 5-day round (top 20 go to the
+finals, top 3 win).
 
-The strategy is in [docs/STRATEGY.md](docs/STRATEGY.md). Read that first.
+- **[docs/STRATEGY.md](docs/STRATEGY.md):** how we win, including the downtrend playbook. Read first.
+- **[docs/RESEARCH.md](docs/RESEARCH.md):** the evidence: 4 years of data, signal tests, tournament backtest.
 
-## What is in here
+## What it does
 
-| File | What it does |
+| Part | What it does |
 |---|---|
-| `tradem/client.py` | API client. Uses the same routes as the platform's web app, logs in by itself, refreshes the token, and never sends a trade twice. |
-| `tradem/exposure.py` | Estimates every team's BTC and ETH holdings from the leaderboard history (snapshots every 10 minutes). |
-| `tradem/tournament.py` | Monte Carlo optimizer. Simulates thousands of price paths to the end of the round and picks the position with the best chance of finishing in the top K. |
-| `tradem/executor.py` | Turns target weights into trades. Dry run by default, slippage limit on every trade, kill switch, daily trade budget. |
-| `tradem/market.py` | Public BTC/ETH prices from Coinbase, volatility and correlation. |
-| `tradem/demo.py` | A fake leaderboard on real prices, to try everything without logging in. |
+| `tradem/tournament.py` | **Monte Carlo rank optimizer.** Simulates 20,000 paths to the end of the round and picks the position with the best chance of finishing in the top K, after fees, loan costs and event volatility. |
+| `tradem/exposure.py` | Estimates every team's BTC/ETH position, how often it trades, and whether it is idle, from the leaderboard history. |
+| `tradem/signals.py` | Trend view calibrated on 4 years of hourly data (small on purpose, see RESEARCH.md). |
+| `tradem/events.py` | FOMC / CPI calendar with measured extra volatility. |
+| `tradem/shorts.py` | Short selling through loans: open, cover, and the midnight guard. |
+| `tradem/autopilot.py` | The decision rules `watch` follows (tested on their own). |
+| `tradem/backtest.py` | Replays 285 historical rounds against a simulated field of 59 teams. |
+| `tradem/executor.py` | Turns target weights into trades: dry run by default, slippage limit, kill switch, daily budget. |
+| `tradem/client.py` | API client for the live platform (same routes as its web app). |
+| `tradem/alerts.py` | Discord alerts. |
 | `bot.py` | The command line tool. |
 
 ## Setup
 
 Python 3.10 or newer.
 
-```bash
-git clone https://github.com/MilanKalajdzic/monte-carlo-casino
-cd monte-carlo-casino
-python3 -m venv .venv
-source .venv/bin/activate
+**Windows (PowerShell):** run each line on its own (PowerShell 5 does not understand `&&`).
+
+```
+git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
+cd Monte-Carlo-Casino
 pip install -r requirements.txt
-cp .env.example .env    # then put your trade'm login in .env
-python -m pytest        # should say all tests passed
+copy .env.example .env
+python -m pytest
 ```
 
-Never commit `.env`. It holds your password. `.gitignore` already excludes it.
+**Mac / Linux:**
 
-## Before trading opens (Dec 7)
+```bash
+git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
+cd Monte-Carlo-Casino
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python -m pytest
+```
 
-1. **Try it without logging in:** `python bot.py demo`. It builds a fake leaderboard of 30 teams on
-   the last 6 hours of real prices, shows the estimated holdings next to the true ones, then gives
-   advice for our (fake) position.
-2. **Check the API with your login:** `python bot.py discover`. It signs in, prints the raw answers
-   from the platform, and saves them to `logs/discover.json`. If it ends with "Parsed OK", the bot
-   can read our account. If you get 401 errors, set `TRADEM_AUTH_MODE=bearer` in `.env` and retry.
-3. **Test one tiny trade** as soon as trading opens, to check the real fee and that orders work:
-   `python bot.py rebalance --btc 0.00001 --band 0 --live` buys about $10 of BTC, and
-   `python bot.py rebalance --btc 0 --band 0 --live` sells it again. Compare what the platform
-   charged with the 0.25% fee we assume.
+Then put your trade'm login in `.env`. Never commit `.env`: it holds your password.
+If `python` opens the Microsoft Store on Windows, use `py` instead.
 
-## During a round
+## Commands
 
-| Command | What it shows or does |
+No login needed (try these now):
+
+| Command | What it does |
 |---|---|
-| `python bot.py status` | Our holdings, value, weights, rank and the team at the cutoff. |
-| `python bot.py field` | Estimated BTC/ETH exposure of every team. "last 1h" catches teams that just traded. |
-| `python bot.py advise` | Every candidate position with its chance of finishing in the top K. |
-| `python bot.py rebalance --btc 0 --eth 1` | Plan the trades to reach those weights. Add `--live` to send them. |
-| `python bot.py watch` | Runs `advise` every 10 minutes and logs it. |
-| `python bot.py watch --auto --live` | Also trades when the best position beats holding by at least 5 points of probability. |
+| `python bot.py signal` | Trend, volatility, expected moves, upcoming events, time to the next loan interest charge. |
+| `python bot.py demo` | Fake leaderboard of 30 teams on real prices: estimated vs true positions, then advice. |
+| `python bot.py backtest` | Replays 4 years of 5-day rounds against a simulated field. Add `--round final` for top 3 of 20. |
 
-Useful options for `advise` and `watch`:
+With your login:
 
-- `--round final` switches to the finals (target top 3). Default is `elimination` (top 20).
-- `--allow-short` adds short positions (they need a loan: 2% fee, 10% interest per night).
-- `--view-eth 0.02` tells the model you expect ETH to rise 2% by the end. Default is no view.
-- `--hours-left 5` overrides the time left in the round.
+| Command | What it does |
+|---|---|
+| `python bot.py discover` | Signs in and saves the raw API answers to `logs/discover.json`. Run this first. |
+| `python bot.py status` | Holdings, value, exposure, open short, rank, the team at the cutoff. |
+| `python bot.py field` | Every team's estimated position, trade count, and whether it is idle. |
+| `python bot.py advise` | Every candidate position with its chance of the top K. |
+| `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
+| `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
+| `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
+| `python bot.py watch` | Runs `advise` every 10 minutes, logs it, sends Discord alerts. |
+| `python bot.py watch --auto --live` | Also trades when the best position beats holding by 5+ points. |
 
-`watch --auto` only takes long positions. When the best position is a short, it prints a
-message and you do it by hand.
+Options for `advise`, `watch` and `demo`:
+
+- `--round final` targets the top 3 instead of the top 20.
+- `--allow-short` adds shorts (50% and 100%, BTC or ETH) to the menu.
+- `--view-btc -0.03` overrides the trend view with your own expected move. `--no-signal` turns it off.
+- `--no-events` ignores FOMC / CPI. `--hours-left 5` overrides the time left.
 
 ## Safety
 
-- **Dry run by default.** Nothing is sent without `--live`.
-- **Kill switch:** create a file named `STOP` in the repo folder (`touch STOP`) and every trade is
-  refused until you delete it.
-- **Daily budget:** at most 12 live trades per day unless you pass `--max-trades`.
-- **Slippage limit:** every order has a worst acceptable rate (default 0.5% away), so a sudden
-  move cancels it instead of filling at a bad price.
-- **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids, so
-  they are git-ignored too.
+- **Dry run by default.** Nothing is sent without `--live`, and `--live` asks you to type YES
+  (skip with `--yes`, which `watch` does not need).
+- **Kill switch:** a file named `STOP` in the repo folder blocks every trade. Windows:
+  `New-Item STOP` (remove with `Remove-Item STOP`). Mac/Linux: `touch STOP`.
+- **Midnight guard:** with `--auto` (or `--auto-cover`), `watch` closes any short 20 minutes
+  before 00:00 Polish time, waking up early to do it. Without it, it sends a Discord warning.
+- **Daily budget:** at most 12 live trades a day unless you pass `--max-trades`.
+- **Slippage limit:** every order has a worst acceptable rate (0.5% away by default).
+- **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids
+  and are git-ignored.
+
+## Discord alerts
+
+In your Discord server: Server Settings, Integrations, Webhooks, New Webhook, copy the URL, and
+put it in `.env` as `DISCORD_WEBHOOK_URL=...`. `watch` then posts when the best position
+changes, when we cross the cutoff, every trade, short warnings near midnight, and errors.
 
 ## Running it 24/7
 
-The round runs 120 hours straight. Run `watch` on a small cloud server, not a laptop that goes to
-sleep. With tmux: `tmux new -s casino`, run `python bot.py watch`, then press Ctrl+B then D to
-leave it running. Use `tmux attach -t casino` to come back.
+Each round runs 120 hours straight. Run `watch` on a small cloud server, not a laptop that goes
+to sleep. With tmux on Linux: `tmux new -s casino`, start `python bot.py watch --auto --live`,
+then press Ctrl+B then D to leave it running. `tmux attach -t casino` brings it back.
 
 ## Assumptions to confirm on Discord
 
-These come from reading the platform's web app code, not from an official spec:
-
-1. The fee is 0.25% per trade.
-2. Round times and the 00:00 loan interest are Polish time (CET). Set `ROUND_END` in `.env` if not.
-3. Loans: 2% fee up front, 10% interest charged every day at 00:00, one loan at a time.
-4. Open loans count against the final value. Ask whether they must be repaid before the end.
-5. The leaderboard `id` is the account id. If `status` cannot find us, set `TRADEM_TEAM_NAME`.
-6. Everyone restarts at $1,000,000 in the finals.
+From the platform's web app code, not an official spec: the 0.25% fee, loan terms (2% fee, 10%
+interest at 00:00 Polish time), that open loans count against the final value, and that the
+leaderboard id is the account id. The full question list is at the end of STRATEGY.md. The loan
+API is untested with a real account: test a $20 short before trusting it.
 
 ## Tests
 
-`python -m pytest` runs 51 tests offline (fake HTTP sessions and simulated markets). They cover
-the login flow, retries, trade planning, the kill switch, exposure estimation and the optimizer.
+`python -m pytest` runs 89 tests offline: login and retries, trade planning, shorts and the
+midnight guard, exposure estimation, the optimizer, signals, events, alerts and the backtest.

@@ -1,0 +1,60 @@
+import pytest
+
+from tests.fakes import FakeResponse, FakeSession
+from tradem.alerts import Alerter
+from tradem.autopilot import Settings, decide, sleep_seconds
+from tradem.tournament import Allocation
+
+ETH = Allocation("ETH 100%", 0.0, 1.0)
+SHORT = Allocation("Short ETH 50%", 0.0, -0.5)
+AUTO = Settings(auto=True, allow_short=True)
+
+
+def test_midnight_guard_comes_first():
+    assert decide(ETH, 0.5, True, 15, 999, AUTO).kind == "cover"
+    assert decide(ETH, 0.5, True, 15, 999, Settings()).kind == "alert"           # advice only: warn
+    assert decide(ETH, 0.5, True, 15, 999, Settings(auto_cover=True)).kind == "cover"
+
+
+@pytest.mark.parametrize("best,gain,has_loan,mins,since,expected", [
+    (ETH, 0.02, False, 600, 999, "none"),                 # not enough edge
+    (ETH, 0.10, False, 600, 10, "none"),                  # cooldown
+    (ETH, 0.10, False, 600, 999, "rebalance"),
+    (ETH, 0.10, True, 600, 999, "cover_then_rebalance"),
+    (SHORT, 0.10, False, 600, 999, "open_short"),
+    (SHORT, 0.10, False, 60, 999, "none"),                # too close to midnight for a new short
+    (SHORT, 0.10, True, 600, 999, "none"),                # one loan at a time
+])
+def test_decide(best, gain, has_loan, mins, since, expected):
+    assert decide(best, gain, has_loan, mins, since, AUTO).kind == expected
+
+
+def test_no_shorts_unless_allowed():
+    assert decide(SHORT, 0.5, False, 600, 999, Settings(auto=True)).kind == "none"
+
+
+def test_sleep_wakes_up_for_the_guard():
+    assert sleep_seconds(600, False, 30, 20) == 600
+    assert sleep_seconds(600, True, 25, 20) == pytest.approx(305)    # wake 5 min from now
+    assert sleep_seconds(600, True, 10, 20) == 60                    # inside the window: retry each minute
+    assert sleep_seconds(600, True, 300, 20) == 600
+
+
+def test_alerter_posts_and_dedupes():
+    t = [0.0]
+    session = FakeSession(lambda m, u, k: FakeResponse(204, None))
+    alerter = Alerter("https://discord.example/webhook", session=session, clock=lambda: t[0])
+    assert alerter.send("hello", key="k", cooldown_s=60)
+    assert not alerter.send("hello again", key="k", cooldown_s=60)
+    t[0] = 61
+    assert alerter.send("later", key="k", cooldown_s=60)
+    assert len(session.calls) == 2
+    assert session.calls[0][2]["json"]["content"].endswith("hello")
+
+
+def test_alerter_is_silent_without_url_and_never_raises():
+    assert not Alerter("").send("x")
+
+    def boom(m, u, k):
+        raise ConnectionError("down")
+    assert not Alerter("https://x", session=FakeSession(boom)).send("x")

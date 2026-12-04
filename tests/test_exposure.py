@@ -77,6 +77,25 @@ def test_recent_switch_is_flagged_and_used():
     assert abs(sum(e.current_weights()) - 1.0) < 0.15
 
 
+def test_idle_teams_and_trade_counts():
+    timeline, btc, eth = synthetic()
+    est = {e.team_id: e for e in estimate_exposures(parse_timeline(timeline), btc, eth)}
+    assert est["cash"].static and est["cash"].changes == 0 and est["cash"].w_sd == 0.0
+    assert not est["btc"].static and est["btc"].changes == 0 and est["btc"].w_sd < 0.15
+    rng = np.random.default_rng(9)
+    r = rng.multivariate_normal([0, 0], np.array([[1, 0.85], [0.85, 1]]) * 0.003 ** 2, size=36)
+    b = 52000 * np.concatenate([[1], np.cumprod(1 + r[:, 0])])
+    e = 2450 * np.concatenate([[1], np.cumprod(1 + r[:, 1])])
+    v = [1e6]
+    for k in range(36):                          # flips between cash and all-in BTC every 2 hours
+        w = 1.0 if (k // 12) % 2 else 0.0
+        v.append(v[-1] * (1 + w * r[k, 0]))
+    tl = [{"createdAt": f"{np.datetime64(1_765_000_000 + 600 * t, 's')}Z",
+           "snapshot": [{"id": "flip", "name": "F", "latestBaseCurrencyBalance": v[t]}]} for t in range(37)]
+    flip = estimate_exposures(parse_timeline(tl), b, e)[0]
+    assert flip.changes >= 2 and not flip.static
+
+
 def test_too_little_history_gives_nan():
     timeline, btc, eth = synthetic(T=4)
     est = estimate_exposures(parse_timeline(timeline), btc, eth, min_obs=6)

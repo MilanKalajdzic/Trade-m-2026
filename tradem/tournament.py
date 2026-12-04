@@ -43,6 +43,8 @@ class Competitor:
     w_btc: float
     w_eth: float
     idio_vol_h: float = 0.0
+    switch_rate_h: float | None = None   # how often it changes position, per hour (None: default)
+    w_sd: float = 0.0                    # how unsure we are about its current weights
 
 
 @dataclass
@@ -57,8 +59,12 @@ class Outcome:
 
 
 def simulate_market(n_sims: int, horizon_h: float, stats: MarketStats, *, view_btc: float = 0.0,
-                    view_eth: float = 0.0, df: float = 4.0, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """Simple returns of BTC and ETH from now to the end of the round."""
+                    view_eth: float = 0.0, df: float = 4.0, extra_var: tuple[float, float] = (0.0, 0.0),
+                    rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Simple returns of BTC and ETH from now to the end of the round.
+
+    extra_var adds variance (BTC, ETH) for scheduled events inside the horizon.
+    """
     h = max(float(horizon_h), 1e-6)
     corr = float(np.clip(stats.corr, -0.99, 0.99))
     chol = np.linalg.cholesky(np.array([[1.0, corr], [corr, 1.0]]))
@@ -67,7 +73,7 @@ def simulate_market(n_sims: int, horizon_h: float, stats: MarketStats, *, view_b
         # Shared chi-square: both coins crash together in the tails, like real crypto.
         g = rng.chisquare(df, n_sims) / df
         z = z / np.sqrt(g)[:, None] * np.sqrt((df - 2) / df)
-    sig = np.array([stats.vol_btc_h, stats.vol_eth_h]) * np.sqrt(h)
+    sig = np.sqrt(np.array([stats.vol_btc_h, stats.vol_eth_h]) ** 2 * h + np.array(extra_var, dtype=float))
     mu = np.log1p([view_btc, view_eth]) - 0.5 * sig ** 2
     x = np.clip(mu + sig * z, -10 * sig, 10 * sig)
     r = np.expm1(x)
@@ -77,7 +83,12 @@ def simulate_market(n_sims: int, horizon_h: float, stats: MarketStats, *, view_b
 def switching_cost(value: float, current: Allocation, target: Allocation, *, fee: float = FEE,
                    loan_fee: float = LOAN_FEE, loan_nights: int = 0,
                    daily_interest: float = LOAN_DAILY_INTEREST) -> float:
-    """USD cost of moving from current to target weights."""
+    """USD cost of moving from current to target weights.
+
+    A short held across midnight is assumed to be rolled: closed before 00:00 and opened
+    again after it (2% loan fee + two 0.25% trades = 2.5%), because that is cheaper than
+    the 10% interest. Each night costs whichever is cheaper.
+    """
     turnover = abs(target.w_btc - current.w_btc) + abs(target.w_eth - current.w_eth)
     cost = fee * turnover * value
     for cur, tgt in ((current.w_btc, target.w_btc), (current.w_eth, target.w_eth)):
@@ -85,8 +96,18 @@ def switching_cost(value: float, current: Allocation, target: Allocation, *, fee
         if newly_borrowed > 0:
             cost += loan_fee * newly_borrowed * value
     short_total = max(0.0, -target.w_btc) + max(0.0, -target.w_eth)
-    cost += daily_interest * loan_nights * short_total * value
+    per_night = min(daily_interest, loan_fee + 2 * fee)
+    cost += per_night * loan_nights * short_total * value
     return cost
+
+
+def switch_rate(changes: int, hours_observed: float, static: bool) -> float:
+    """Position changes per hour, with a prior so a few hours of data do not mean "never".
+
+    A team whose value has never moved (idle, or sitting in cash) gets a much smaller prior.
+    """
+    prior = 0.1 if static else 0.5
+    return (changes + prior) / (max(hours_observed, 0.0) + 24.0)
 
 
 def exposure_uncertainty(horizon_h: float) -> float:
@@ -100,20 +121,52 @@ def exposure_uncertainty(horizon_h: float) -> float:
 def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocation],
              competitors: Sequence[Competitor], target_rank: int, horizon_h: float, stats: MarketStats, *,
              n_sims: int = 20000, seed: int | None = 7, view_btc: float = 0.0, view_eth: float = 0.0,
-             loan_nights: int = 0, exposure_sd: float | None = None) -> list[Outcome]:
-    """Score every candidate. Best first (highest chance of top K, then expected value)."""
+             loan_nights: int = 0, exposure_sd: float | None = None,
+             extra_var: tuple[float, float] = (0.0, 0.0), mix_tau_h: float | None = None) -> list[Outcome]:
+    """Score every candidate. Best first (highest chance of top K, then expected value).
+
+    mix_tau_h: if set, each competitor switches, with probability 1 - exp(-horizon/tau), to
+    the position of another team picked at random, for a random part of the time left. That
+    models a field which keeps trading, using the field's own mix of positions. Without it,
+    competitors keep their position plus noise that grows with the time left.
+    """
     rng = np.random.default_rng(seed)
-    rb, re = simulate_market(n_sims, horizon_h, stats, view_btc=view_btc, view_eth=view_eth, rng=rng)
+    rb, re = simulate_market(n_sims, horizon_h, stats, view_btc=view_btc, view_eth=view_eth,
+                             extra_var=extra_var, rng=rng)
     comps = [c for c in competitors if np.isfinite(c.value) and c.value > 0]
     if comps:
         v = np.array([c.value for c in comps])
         wb = np.nan_to_num(np.array([c.w_btc for c in comps]))
         we = np.nan_to_num(np.array([c.w_eth for c in comps]))
         idio = np.nan_to_num(np.array([c.idio_vol_h for c in comps])) * np.sqrt(max(horizon_h, 0.0))
-        sd = exposure_uncertainty(horizon_h) if exposure_sd is None else exposure_sd
         n = len(comps)
-        wb_s = wb[None, :] + rng.normal(0.0, sd / np.sqrt(2), (n_sims, n))
-        we_s = we[None, :] + rng.normal(0.0, sd / np.sqrt(2), (n_sims, n))
+        h = max(horizon_h, 0.0)
+        wb_s = np.broadcast_to(wb, (n_sims, n)).copy()
+        we_s = np.broadcast_to(we, (n_sims, n)).copy()
+        rates = [c.switch_rate_h for c in comps]
+        per_team = any(r is not None for r in rates)
+        if per_team or mix_tau_h:
+            # Activity model: a team switches with its own rate to the position of another
+            # team (picked at random) for a random part of the time left. Teams that never
+            # trade keep their exact value, which keeps ties with idle $1M teams intact.
+            default_rate = 1.0 / mix_tau_h if mix_tau_h else 1.0 / 24.0
+            lam = np.array([default_rate if r is None else max(float(r), 0.0) for r in rates])
+            switch = rng.random((n_sims, n)) < (1.0 - np.exp(-lam * h))[None, :]
+            if n > 1:
+                donor = rng.integers(0, n - 1, (n_sims, n))
+                donor += donor >= np.arange(n)[None, :]     # never yourself
+                share = rng.random((n_sims, n))
+                wb_s += np.where(switch, (wb[donor] - wb_s) * share, 0.0)
+                we_s += np.where(switch, (we[donor] - we_s) * share, 0.0)
+            est_sd = np.array([max(float(c.w_sd), 0.0) for c in comps])
+            if exposure_sd is not None:
+                est_sd[:] = exposure_sd
+            elif not per_team:
+                est_sd[:] = 0.1
+        else:
+            est_sd = np.full(n, exposure_uncertainty(horizon_h) if exposure_sd is None else exposure_sd)
+        wb_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
+        we_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
         growth = 1.0 + rb[:, None] * wb_s + re[:, None] * we_s + idio[None, :] * rng.standard_normal((n_sims, n))
         comp_final = v[None, :] * np.maximum(growth, 0.0)
     else:
@@ -138,7 +191,7 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
 
 
 def default_candidates(current: Allocation, competitors: Sequence[Competitor], target_rank: int, *,
-                       allow_short: bool = False, short_size: float = 0.5) -> list[Allocation]:
+                       allow_short: bool = False, short_sizes: Sequence[float] = (0.5, 1.0)) -> list[Allocation]:
     """A small menu of positions worth comparing, including copies of the teams at the cutoff."""
     menu = [
         Allocation("Hold (current)", current.w_btc, current.w_eth),
@@ -163,8 +216,9 @@ def default_candidates(current: Allocation, competitors: Sequence[Competitor], t
                         wb, we = wb / total, we / total
                 menu.append(Allocation(f"Copy #{k + 1} {c.name}", round(wb, 2), round(we, 2)))
     if allow_short:
-        menu += [Allocation(f"Short BTC {short_size:.0%}", -short_size, 0.0),
-                 Allocation(f"Short ETH {short_size:.0%}", 0.0, -short_size)]
+        for size in short_sizes:
+            menu += [Allocation(f"Short BTC {size:.0%}", -size, 0.0),
+                     Allocation(f"Short ETH {size:.0%}", 0.0, -size)]
     return _dedupe(menu)
 
 

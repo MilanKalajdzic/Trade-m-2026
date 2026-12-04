@@ -26,18 +26,29 @@ class Holdings:
     usd: float
     btc: float
     eth: float
+    debt_btc: float = 0.0   # coins still owed on an open loan (a short)
+    debt_eth: float = 0.0
 
     def coin(self, c: str) -> float:
+        """Coins in the wallet (what we can sell)."""
         return {"BTC": self.btc, "ETH": self.eth}[c]
 
+    def net(self, c: str) -> float:
+        """Coins owned minus coins owed. Negative means we are short."""
+        return {"BTC": self.btc - self.debt_btc, "ETH": self.eth - self.debt_eth}[c]
+
+    @property
+    def has_debt(self) -> bool:
+        return self.debt_btc > 0 or self.debt_eth > 0
+
     def value(self, prices: dict[str, float]) -> float:
-        return self.usd + self.btc * prices["BTC"] + self.eth * prices["ETH"]
+        return self.usd + self.net("BTC") * prices["BTC"] + self.net("ETH") * prices["ETH"]
 
     def weights(self, prices: dict[str, float]) -> tuple[float, float]:
         v = self.value(prices)
         if v <= 0:
             return 0.0, 0.0
-        return self.btc * prices["BTC"] / v, self.eth * prices["ETH"] / v
+        return self.net("BTC") * prices["BTC"] / v, self.net("ETH") * prices["ETH"] / v
 
 
 @dataclass
@@ -79,7 +90,9 @@ def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: flo
     small drifts do not cost fees. A target of 0 always sells the whole coin balance.
     """
     if target_btc < 0 or target_eth < 0 or target_btc + target_eth > 1.0 + 1e-9:
-        raise ValueError("targets must be long only: each >= 0 and together <= 1 (shorts need a loan, do those by hand)")
+        raise ValueError("targets must be long only: each >= 0 and together <= 1 (for shorts use the short command)")
+    if holdings.has_debt:
+        raise ValueError("a short (loan) is open: close it first with the cover command")
     value = holdings.value(prices)
     current = dict(zip(COINS, holdings.weights(prices)))
     target = {"BTC": target_btc, "ETH": target_eth}
@@ -112,6 +125,19 @@ def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: flo
     return sells + buys
 
 
+def append_trade_log(path: str, mode: str, side: str, coin: str, amount: float, usd_notional: float,
+                     rate: float, status: str, detail: str = "") -> None:
+    """One row per order, loan or repayment, in logs/trades.csv."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as fh:
+        writer = csv.writer(fh)
+        if new:
+            writer.writerow(["time", "mode", "side", "coin", "amount_from_source", "usd_notional", "min_rate", "status", "detail"])
+        writer.writerow([datetime.now(timezone.utc).isoformat(), mode, side, coin, f"{amount:.8f}",
+                         f"{usd_notional:.2f}", f"{rate:.12g}", status, detail[:300]])
+
+
 @dataclass
 class Executor:
     client: Any
@@ -136,15 +162,8 @@ class Executor:
         return self._count
 
     def _log(self, order: Order, mode: str, status: str, detail: str = "") -> None:
-        os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
-        new = not os.path.exists(self.log_path)
-        with open(self.log_path, "a", newline="") as fh:
-            writer = csv.writer(fh)
-            if new:
-                writer.writerow(["time", "mode", "side", "coin", "amount_from_source", "usd_notional", "min_rate", "status", "detail"])
-            writer.writerow([datetime.now(timezone.utc).isoformat(), mode, order.side, order.coin,
-                             f"{order.amount_from_source:.8f}", f"{order.usd_notional:.2f}", f"{order.min_rate:.12g}",
-                             status, detail[:300]])
+        append_trade_log(self.log_path, mode, order.side, order.coin, order.amount_from_source,
+                         order.usd_notional, order.min_rate, status, detail)
 
     def execute(self, orders: list[Order]) -> list[Any]:
         if os.path.exists(self.kill_switch):

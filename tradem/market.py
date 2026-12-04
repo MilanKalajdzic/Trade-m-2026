@@ -113,13 +113,17 @@ def realized_stats(btc: np.ndarray, eth: np.ndarray, halflife_h: float = 48.0, f
     return MarketStats(max(vb, floor_h), max(ve, floor_h), float(np.clip(corr, -0.99, 0.99)))
 
 
-def fetch_stats(cb: Coinbase, days: int = 7, now: datetime | None = None) -> MarketStats:
-    """Hourly realized stats over the last few days from Coinbase."""
+def fetch_hourly(cb: Coinbase, days: int, now: datetime | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Aligned hourly closes: (times, btc, eth)."""
     end = now or datetime.now(timezone.utc)
     start = end - timedelta(days=days)
     tb, pb = cb.closes("BTC", start, end, granularity=3600)
     te, pe = cb.closes("ETH", start, end, granularity=3600)
     common = np.intersect1d(tb, te)
-    btc = pb[np.searchsorted(tb, common)]
-    eth = pe[np.searchsorted(te, common)]
+    return common, pb[np.searchsorted(tb, common)], pe[np.searchsorted(te, common)]
+
+
+def fetch_stats(cb: Coinbase, days: int = 7, now: datetime | None = None) -> MarketStats:
+    """Hourly realized stats over the last few days from Coinbase."""
+    _, btc, eth = fetch_hourly(cb, days, now)
     return realized_stats(btc, eth)

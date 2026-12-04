@@ -1,106 +1,110 @@
 # Strategy: how we win Trade'M 2026
 
+Numbers behind every claim here are in [RESEARCH.md](RESEARCH.md).
+
 ## The competition in one paragraph
 
 Teams of 3 students get $1,000,000 of virtual USD and can buy or sell only BTC and ETH, at live
 market prices. The **elimination round** runs Dec 7 00:00 to Dec 11 23:59 and the 20 teams with
-the highest portfolio value go through. The **finals** run Dec 14 to Dec 18 and the top 3 win
-diplomas and prizes (up to PLN 1,500 per person). **The only score is the portfolio value in USD
-when the round closes.** No Sharpe ratio, no risk penalty, no code review.
-
-There is no order book and nobody to trade against: we trade with the house at the live price.
-So this is not a Rotman-style market making case. It is a timing and tournament game.
+the highest portfolio value go through. The **finals** run Dec 14 to Dec 18 and the top 3 win.
+**The only score is the portfolio value in USD when the round closes.** No order book, no risk
+penalty: we trade with the house at the live price. It is a timing and tournament game.
 
 ## Facts from the platform code (not in the rules)
 
 - **Fee: 0.25% per trade**, so 0.5% to get in and back out. Minimum trade $5.
-- No order book: the bid/ask in the app is cosmetic, so even $1M fills at the live price.
-- **Loans exist**, which means we can short: borrow BTC or ETH, sell it, buy it back later.
-  Cost: **2% fee up front + 10% interest per day, charged at 00:00**. One loan at a time.
-- **Leaderboard history:** every portfolio is valued every 10 minutes and the history is
-  available to all teams. Our `field` command turns it into everyone's BTC/ETH holdings.
+- **Loans let us short:** borrow BTC or ETH, sell it, buy it back later. 2% fee up front and
+  10% interest at every 00:00 (Polish time). One loan at a time.
+- **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
+  `python bot.py field` turns it into every team's BTC/ETH position.
+
+## The downtrend playbook (market on Dec 4: BTC -40% in 30 days, ETH -37%)
+
+1. **Do not short just because it is falling.** In four years of data, downtrends did not
+   reliably continue: they bounced in 2023-24 and kept falling in 2025-26. Shorting costs at
+   least 2.5% a day. The bot's view is a small tilt (about -0.3% a day for BTC), not a bet.
+2. **Expect the field to buy the dip on day 1.** "Crypto is 40% off" is the obvious student
+   trade. If the fall continues, every dip buyer drops below $1M and cash teams rise to the top.
+   If it bounces, the dip buyers lead. Either way, most of the field will be long.
+3. **Start in cash and let the field show itself.** In the backtest, cash was the best simple
+   policy (51.6% top-20) because the average team bleeds fees. The optimizer only moves when
+   the edge is at least 5 points of probability.
+4. **Mind the $1M wall.** Idle teams sit at exactly $1,000,000. Every trade we make costs fees,
+   so after trading we start just below that wall. Trade when it changes our odds, not for fun.
+5. **High volatility makes the endgame bigger.** At 4% a day, teams spread apart fast, so being
+   on the right side of the field in the last 24 hours matters more than ever.
+6. **Shorts are a finals weapon.** In the finals backtest, allowing shorts lifted our top-3
+   chance in downtrend rounds to 43.1% (cash: 37.9%). The bot closes them before midnight.
 
 ## Rule 1: fees kill high-frequency trading
 
-A typical 5-day move is about 6% for BTC and 8% for ETH (one standard deviation). Ten round
-trips cost 5%, nearly the whole move. No minute-level BTC/ETH signal beats 0.5% per round trip.
-**Trade a few times a day at most, and only when it changes our chances.**
+Signals over 1 hour to 1 day predicted nothing in four years of data. Ten round trips cost 5%,
+close to a whole 5-day move. Trend followers that trade 4 times a round finished last in the
+backtest (6% top-3 in the finals). **We trade a few times a round at most.**
 
 ## Rule 2: it is a tournament, not an investment
 
-We are ranked, so the goal is never "make the most money". It is "be different from the other
-teams, in the right direction, at the right time".
-
-- Every team holds the same two coins, so the field moves together. **Teams in the middle
-  almost never win.** The top 3 are usually teams at an extreme: the most long in a rally, the
-  most in cash (or short) in a drop.
-- **Elimination (top 20 of many):** moderately aggressive is enough. Many teams will sit in cash
-  or barely trade.
-- **Finals (top 3 of 20):** pick an extreme. For a long, ETH is usually the better tool because it
-  moves more (check `advise`: it uses the latest volatility).
-
-`python bot.py advise` does this math for us. It simulates thousands of price paths and, for each
-candidate position, counts how often we finish in the top K, after fees.
+We are ranked, so the question is always "which position gives the best chance of the top K",
+never "which makes the most money". Everyone holds the same two coins, so the field moves
+together and the middle never wins. `python bot.py advise` answers that question with 20,000
+simulated paths, including fees, the field's positions and how often each team trades.
 
 ## Rule 3: read the leaderboard like a quant
 
-`python bot.py field` regresses each team's 10-minute value changes on BTC and ETH returns. That
-gives their **total crypto exposure** (very reliable) and their **BTC/ETH split** (less reliable,
-because the two coins move together). The "last 1h" column flags teams that just traded.
+`python bot.py field` estimates every team's total crypto exposure (reliable), its BTC/ETH
+split (less reliable, the coins move together), how often it trades, and whether it is idle.
+The "last 1h" column catches teams that just traded.
 
 ## Rule 4: the last 24 hours decide it
 
-- **Ahead:** copy the exposure of the teams just behind us. If they hold ETH, we hold ETH, so a
-  market move cannot let them pass us. (Sailors call this covering.)
-- **Behind:** take the opposite exposure to the teams just above us, as large as possible. If
-  they are long, go to cash, or short for the day if we need a big move.
+- **Ahead:** copy the exposure of the teams just behind us, so a market move cannot let them
+  pass. The optimizer's menu includes "Copy #K" (the team at the cutoff).
+- **Behind:** take the opposite exposure to the teams we must pass. If they are long, cash (or
+  a short) is our chance.
 
-The optimizer's menu includes "Copy #K" positions (the team at the cutoff), so `advise` will
-suggest covering by itself when it is the best move.
+## Rule 5: macro events
 
-## Rule 5: use the macro calendar
+Both in the elimination round (Polish time):
+- **Wed Dec 9, 20:00:** FOMC decision. Historically adds about a 1.7% extra move.
+- **Thu Dec 10, 14:30:** US CPI.
 
-Both fall in the elimination round (Polish time):
+The optimizer adds this volatility automatically when an event falls before the end.
 
-- **Wed Dec 9, 20:00:** Fed rate decision (FOMC), press conference at 20:30.
-- **Thu Dec 10, 14:30:** US inflation report (CPI).
+## Rule 6: shorts only within a day
 
-Expect big moves. If we are safely in the top 20, cover the field (or sit in cash if the field is
-in cash). If we need to catch up, these are our chances. Check the calendar for the finals week.
-
-## Rule 6: loans only within a day, and only on purpose
-
-- A short has to fall about 2.5% just to break even (2% fee + two 0.25% trades).
-- **Never hold a loan past 00:00**, or it costs another 10%.
-- Best use: a last-day catch-up when the leaders are long and the market looks weak.
-- Test the loan flow with a tiny amount first. The bot does not open loans by itself.
+- Break-even is a fall of about 2.5% (2% loan fee + two 0.25% trades).
+- **Never hold a loan over 00:00.** `watch` closes it 20 minutes before midnight. A short we
+  still want is reopened after midnight ("rolling", 2.5% instead of 10%).
+- Test the loan flow with $20 first: `python bot.py short --coin ETH --usd 20 --live`,
+  then `python bot.py cover --live`.
 
 ## Who does what
 
 | Role | Owns |
 |---|---|
-| **Infra** | The server, `watch` running 24/7, the API client, logs, the kill switch. |
-| **Signals** | Market view (`--view-btc` / `--view-eth`), volatility, the event calendar. |
-| **Tournament desk** | `field` and `advise` every few hours, endgame decisions, final call on trades. |
+| **Infra** | The server, `watch` running 24/7, Discord alerts, the kill switch. |
+| **Signals** | `signal` every morning, the event calendar, manual views if we have a strong one. |
+| **Tournament desk** | `field` and `advise` every few hours, endgame calls, approving shorts. |
 
 ## Day-by-day plan
 
 | When | What |
 |---|---|
-| Before Dec 6 | Register (deadline Dec 6). Run `demo`. Set up the server. |
-| Dec 7, first hour | `discover`, then one $10 test trade to confirm fees. Pick a starting position with `advise`. |
-| Dec 7 to 10 | `watch` running, at most a few trades a day. Re-check around FOMC and CPI. |
-| Dec 11 (last day) | Endgame: check `field` and `advise` every hour. Cover if safe, attack if not. |
-| Dec 14 to 18 | Finals: target top 3 (`--round final`). Take an extreme early, cover late if leading. |
+| Before Dec 6 | Register (deadline Dec 6). Run `demo`, `signal`, `backtest`. Set up the server and the Discord webhook. |
+| Dec 7, first hours | `discover`, a $10 test trade, a $20 test short. Stay in cash while the field shows itself. Start `watch`. |
+| Dec 7 to 10 | `watch --auto --live`. Check `field` twice a day. Extra attention around FOMC (Dec 9) and CPI (Dec 10). |
+| Dec 11 (last day) | Endgame: `advise` every hour. Cover if we are inside the top 20, attack if not. |
+| Dec 14 to 18 | Finals: `--round final --allow-short`. Pick a side early, cover late if leading. |
 
 ## Questions for the organizers' Discord
 
 1. Is the 0.25% fee final?
 2. Which time zone do the round times and the 00:00 loan interest use?
 3. Do open loans count against the final value? Must they be repaid before the round ends?
-4. Does everyone restart at $1M in the finals?
-5. Is the 2023 API in the GitHub repo still supported, and what are the rate limits?
-6. Can we convert BTC to ETH directly (one fee instead of two)?
-7. If the platform's price lags real exchanges, is trading on that lag allowed? Do not do it
-   without a clear yes: the commission rules on anything not in the regulations, and its
-   decisions are final.
+4. **How are ties ranked?** Idle teams will sit at exactly $1,000,000.
+5. Is the final ranking taken at 23:59:59 or from the last 10-minute snapshot?
+6. Does everyone restart at $1M in the finals?
+7. Is the 2023 API in the GitHub repo still supported, and what are the rate limits?
+8. Can we convert BTC to ETH directly (one fee instead of two)?
+9. If the platform's price lags real exchanges, is trading on that lag allowed? Do not do it
+   without a clear yes: the commission's decisions are final.
