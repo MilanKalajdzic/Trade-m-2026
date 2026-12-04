@@ -1,0 +1,187 @@
+"""Estimate how much BTC and ETH every team holds, from the leaderboard history.
+
+The platform values every portfolio every 10 minutes. A team holding weights (w_btc,
+w_eth) sees its value change by about w_btc * r_btc + w_eth * r_eth each interval, so a
+regression of each team's returns on BTC and ETH returns recovers the weights.
+
+BTC and ETH move together (correlation around 0.8 to 0.9), so the split between them is
+hard to pin down, while the total crypto exposure is easy. We therefore regress on
+  m = (r_btc + r_eth) / 2   (the common move)  -> total exposure b = w_btc + w_eth
+  s = (r_eth - r_btc) / 2   (the spread)       -> tilt d = w_eth - w_btc
+and shrink only the tilt toward an equal split. Huber weights stop single trades (fee
+jumps, rebalancing) from dragging the fit, and recent intervals count more.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+
+
+def parse_iso(text: str) -> float:
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+
+
+@dataclass
+class Panel:
+    times: np.ndarray          # epoch seconds, ascending, shape (T,)
+    team_ids: list[str]
+    names: dict[str, str]
+    values: np.ndarray         # USD values, shape (T, N), nan where missing
+
+
+def parse_timeline(timeline: list[dict]) -> Panel:
+    """Turn GET /ui/api/ranking/timeline into a time x team matrix of values."""
+    rows: dict[float, dict[str, float]] = {}
+    names: dict[str, str] = {}
+    for snap in timeline or []:
+        if not isinstance(snap, dict) or not snap.get("createdAt"):
+            continue
+        t = parse_iso(snap["createdAt"])
+        row = rows.setdefault(t, {})
+        for entry in snap.get("snapshot") or []:
+            if not isinstance(entry, dict):
+                continue
+            team = str(entry.get("id") or entry.get("name") or "")
+            if not team:
+                continue
+            names.setdefault(team, str(entry.get("name") or team))
+            try:
+                value = float(entry.get("latestBaseCurrencyBalance", entry.get("balance")))
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(value) and value > 0:
+                row[team] = value
+    times = np.array(sorted(rows), dtype=float)
+    team_ids = sorted(names)
+    col = {team: j for j, team in enumerate(team_ids)}
+    values = np.full((len(times), len(team_ids)), np.nan)
+    for i, t in enumerate(times):
+        for team, value in rows[t].items():
+            values[i, col[team]] = value
+    return Panel(times, team_ids, names, values)
+
+
+@dataclass
+class TeamExposure:
+    team_id: str
+    name: str
+    value: float          # latest portfolio value in USD
+    w_btc: float          # fraction of the portfolio in BTC (negative = short)
+    w_eth: float
+    r2: float             # how well the fit explains the team's moves (nan if flat)
+    idio_vol_h: float     # leftover noise per sqrt(hour), as a fraction of value
+    n_obs: int
+    recent_total: float = float("nan")   # total exposure from the last hour only
+
+    @property
+    def total(self) -> float:
+        return self.w_btc + self.w_eth
+
+    @property
+    def moved(self) -> bool:
+        """True when the last hour disagrees with the longer fit: the team probably just traded."""
+        return bool(np.isfinite(self.recent_total) and abs(self.recent_total - self.total) > 0.25)
+
+    def current_weights(self) -> tuple[float, float]:
+        """Best guess of the weights right now: the long fit, rescaled to the recent total if they moved."""
+        if not self.moved:
+            return self.w_btc, self.w_eth
+        if abs(self.total) > 0.1:
+            k = self.recent_total / self.total
+            return self.w_btc * k, self.w_eth * k
+        return self.recent_total / 2.0, self.recent_total / 2.0
+
+
+def fit_exposure(y: np.ndarray, m: np.ndarray, s: np.ndarray, time_w: np.ndarray,
+                 tilt_prior_sd: float = 0.7, huber_k: float = 2.0, iters: int = 6) -> tuple[float, float, float, float]:
+    """Robust weighted fit of y = b*m + d*s with a normal prior d ~ N(0, tilt_prior_sd^2).
+
+    Returns (b, d, residual sd per observation, r2).
+    """
+    tw = time_w / time_w.mean()
+    if not np.any(y):
+        return 0.0, 0.0, 0.0, float("nan")
+    w = tw.copy()
+    sigma2 = float(np.average(y ** 2, weights=w)) or 1e-12
+    b = d = 0.0
+    e = y
+    for _ in range(iters):
+        lam = sigma2 / tilt_prior_sd ** 2
+        a11 = np.sum(w * m * m)
+        a12 = np.sum(w * m * s)
+        a22 = np.sum(w * s * s) + lam
+        r1 = np.sum(w * m * y)
+        r2_ = np.sum(w * s * y)
+        det = a11 * a22 - a12 * a12
+        if det <= 1e-30:
+            b = r1 / a11 if a11 > 0 else 0.0
+            d = 0.0
+        else:
+            b = (a22 * r1 - a12 * r2_) / det
+            d = (a11 * r2_ - a12 * r1) / det
+        e = y - b * m - d * s
+        scale = max(1.4826 * float(np.median(np.abs(e))), 1e-7)
+        h = np.minimum(1.0, huber_k * scale / np.maximum(np.abs(e), 1e-12))
+        w = tw * h
+        sigma2 = max(float(np.sum(w * e ** 2) / np.sum(w)), 1e-14)
+    total = float(np.sum(w * y ** 2))
+    r2 = 1.0 - float(np.sum(w * e ** 2)) / total if total > 0 else float("nan")
+    return float(b), float(d), float(np.sqrt(sigma2)), r2
+
+
+def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
+                       window: int = 36, half_life: float = 12.0, min_obs: int = 6,
+                       tilt_prior_sd: float = 0.7, recent_obs: int = 6) -> list[TeamExposure]:
+    """Estimate every team's current weights.
+
+    btc_at and eth_at are prices at panel.times. window is the number of most recent
+    intervals used (36 x 10 min = 6 hours) and half_life how fast older ones fade.
+    recent_obs intervals (6 = one hour) give a quick total-exposure reading that catches
+    teams who just traded. Teams with fewer than min_obs usable intervals get nan weights.
+    """
+    btc_at = np.asarray(btc_at, dtype=float)
+    eth_at = np.asarray(eth_at, dtype=float)
+    T = len(panel.times)
+    if T < 2:
+        return []
+    rb = btc_at[1:] / btc_at[:-1] - 1.0
+    re = eth_at[1:] / eth_at[:-1] - 1.0
+    dt = np.diff(panel.times)
+    step = float(np.median(dt)) if len(dt) else 600.0
+    per_sqrt_hour = np.sqrt(3600.0 / step) if step > 0 else 1.0
+    out: list[TeamExposure] = []
+    for j, team in enumerate(panel.team_ids):
+        v = panel.values[:, j]
+        y = v[1:] / v[:-1] - 1.0
+        ok = np.isfinite(y) & np.isfinite(rb) & np.isfinite(re)
+        idx = np.flatnonzero(ok)[-window:]
+        last_value = v[np.isfinite(v)][-1] if np.any(np.isfinite(v)) else float("nan")
+        if len(idx) < min_obs:
+            out.append(TeamExposure(team, panel.names.get(team, team), float(last_value),
+                                    float("nan"), float("nan"), float("nan"), float("nan"), int(len(idx))))
+            continue
+        age = (len(idx) - 1) - np.arange(len(idx))
+        tw = 0.5 ** (age / half_life)
+        m = (rb[idx] + re[idx]) / 2.0
+        s = (re[idx] - rb[idx]) / 2.0
+        b, d, resid, r2 = fit_exposure(y[idx], m, s, tw, tilt_prior_sd=tilt_prior_sd)
+        recent = slice(-recent_obs, None)
+        b_recent, _, _, _ = fit_exposure(y[idx][recent], m[recent], s[recent], np.ones(len(m[recent])),
+                                         tilt_prior_sd=tilt_prior_sd)
+        recent_total = float(b_recent)
+        out.append(TeamExposure(
+            team_id=team,
+            name=panel.names.get(team, team),
+            value=float(last_value),
+            w_btc=(b - d) / 2.0,
+            w_eth=(b + d) / 2.0,
+            r2=r2,
+            idio_vol_h=resid * per_sqrt_hour,
+            n_obs=int(len(idx)),
+            recent_total=recent_total,
+        ))
+    out.sort(key=lambda x: -x.value if np.isfinite(x.value) else float("inf"))
+    return out

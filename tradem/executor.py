@@ -1,0 +1,179 @@
+"""Turn target weights into trades, and send them safely.
+
+Safety rules:
+- Dry run by default. Nothing is sent unless live=True.
+- A file named STOP in the working folder blocks all trading (kill switch).
+- A daily trade budget stops a buggy loop from burning fees.
+- Every trade carries a worst acceptable rate, so a sudden price jump cancels it.
+- Long only. Shorts need a loan, which you do by hand until you have tested it.
+"""
+from __future__ import annotations
+
+import csv
+import logging
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from .config import COINS, FEE, MIN_TRADE_USD
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Holdings:
+    usd: float
+    btc: float
+    eth: float
+
+    def coin(self, c: str) -> float:
+        return {"BTC": self.btc, "ETH": self.eth}[c]
+
+    def value(self, prices: dict[str, float]) -> float:
+        return self.usd + self.btc * prices["BTC"] + self.eth * prices["ETH"]
+
+    def weights(self, prices: dict[str, float]) -> tuple[float, float]:
+        v = self.value(prices)
+        if v <= 0:
+            return 0.0, 0.0
+        return self.btc * prices["BTC"] / v, self.eth * prices["ETH"] / v
+
+
+@dataclass
+class Order:
+    side: str              # "BUY" (USD to coin) or "SELL" (coin to USD)
+    coin: str
+    amount_from_source: float   # USD for a buy, coins for a sell
+    usd_notional: float
+    min_rate: float        # destination units per source unit, worst acceptable
+
+    def describe(self) -> str:
+        if self.side == "BUY":
+            return f"BUY  {self.coin}: spend ${self.amount_from_source:,.2f}"
+        return f"SELL {self.coin}: {self.amount_from_source:.8f} {self.coin} (about ${self.usd_notional:,.2f})"
+
+
+def min_rate(side: str, price: float, fee: float = FEE, slippage: float = 0.005) -> float:
+    """Worst acceptable rate for the platform's exchangeRate field.
+
+    Buy: coins per USD after the fee, minus slippage. Sell: USD per coin after the fee,
+    minus slippage. If the platform's rate does not include the fee, this bound is just
+    0.25% looser, which is harmless.
+    """
+    if price <= 0:
+        raise ValueError("price must be positive")
+    if side == "BUY":
+        return (1.0 / (price * (1.0 + fee))) * (1.0 - slippage)
+    if side == "SELL":
+        return price * (1.0 - fee) * (1.0 - slippage)
+    raise ValueError("side must be BUY or SELL")
+
+
+def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: float, target_eth: float, *,
+                   fee: float = FEE, band: float = 0.02, min_trade_usd: float = MIN_TRADE_USD,
+                   slippage: float = 0.005) -> list[Order]:
+    """Orders that move holdings to the target weights. Sells come before buys.
+
+    band: skip a coin whose weight is already within this distance of its target, so
+    small drifts do not cost fees. A target of 0 always sells the whole coin balance.
+    """
+    if target_btc < 0 or target_eth < 0 or target_btc + target_eth > 1.0 + 1e-9:
+        raise ValueError("targets must be long only: each >= 0 and together <= 1 (shorts need a loan, do those by hand)")
+    value = holdings.value(prices)
+    current = dict(zip(COINS, holdings.weights(prices)))
+    target = {"BTC": target_btc, "ETH": target_eth}
+    sells: list[Order] = []
+    buys_wanted: dict[str, float] = {}
+    for coin in COINS:
+        diff = target[coin] - current[coin]
+        if abs(diff) < band and not (target[coin] == 0 and holdings.coin(coin) > 0 and current[coin] > 0):
+            continue
+        if diff < 0:
+            if target[coin] == 0:
+                amount = holdings.coin(coin)
+            else:
+                amount = min(holdings.coin(coin), -diff * value / prices[coin])
+            notional = amount * prices[coin]
+            if notional >= min_trade_usd:
+                sells.append(Order("SELL", coin, amount, notional, min_rate("SELL", prices[coin], fee, slippage)))
+        elif diff > 0:
+            buys_wanted[coin] = diff * value
+    cash = holdings.usd + sum(o.usd_notional * (1.0 - fee) for o in sells)
+    buys: list[Order] = []
+    all_in = target_btc + target_eth >= 1.0 - 1e-9
+    for i, coin in enumerate(sorted(buys_wanted, key=lambda c: buys_wanted[c])):
+        last = i == len(buys_wanted) - 1
+        spend = cash if (all_in and last) else min(buys_wanted[coin], cash)
+        spend = float(int(spend * 100) / 100)  # whole cents, never more than we have
+        if spend >= min_trade_usd:
+            buys.append(Order("BUY", coin, spend, spend, min_rate("BUY", prices[coin], fee, slippage)))
+            cash -= spend
+    return sells + buys
+
+
+@dataclass
+class Executor:
+    client: Any
+    wallets: dict[str, dict]          # "USD"/"BTC"/"ETH" -> {"id": ...}
+    live: bool = False
+    kill_switch: str = "STOP"
+    max_trades_per_day: int = 12
+    log_path: str = "logs/trades.csv"
+    usd_balance: Callable[[], float] | None = None   # live USD balance, to cap buys
+    _today: str = field(default="", init=False)
+    _count: int = field(default=0, init=False)
+
+    def trades_today(self) -> int:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if today != self._today:
+            self._today = today
+            self._count = 0
+            if os.path.exists(self.log_path):
+                with open(self.log_path, newline="") as fh:
+                    self._count = sum(1 for row in csv.DictReader(fh)
+                                      if row.get("time", "").startswith(today) and row.get("mode") == "LIVE" and row.get("status") == "ok")
+        return self._count
+
+    def _log(self, order: Order, mode: str, status: str, detail: str = "") -> None:
+        os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+        new = not os.path.exists(self.log_path)
+        with open(self.log_path, "a", newline="") as fh:
+            writer = csv.writer(fh)
+            if new:
+                writer.writerow(["time", "mode", "side", "coin", "amount_from_source", "usd_notional", "min_rate", "status", "detail"])
+            writer.writerow([datetime.now(timezone.utc).isoformat(), mode, order.side, order.coin,
+                             f"{order.amount_from_source:.8f}", f"{order.usd_notional:.2f}", f"{order.min_rate:.12g}",
+                             status, detail[:300]])
+
+    def execute(self, orders: list[Order]) -> list[Any]:
+        if os.path.exists(self.kill_switch):
+            raise RuntimeError(f"kill switch is on: delete the file '{self.kill_switch}' to allow trading")
+        if self.live and self.trades_today() + len(orders) > self.max_trades_per_day:
+            raise RuntimeError(f"daily trade budget reached ({self.max_trades_per_day}); raise --max-trades if this is intended")
+        results = []
+        for order in orders:
+            source, dest = ("USD", order.coin) if order.side == "BUY" else (order.coin, "USD")
+            if not self.live:
+                print(f"  [dry run] {order.describe()}  (min rate {order.min_rate:.8g})")
+                self._log(order, "DRY", "skipped")
+                results.append(None)
+                continue
+            amount = order.amount_from_source
+            if order.side == "BUY" and self.usd_balance is not None:
+                # Sells just before may have paid a little less than planned.
+                amount = min(amount, float(int(self.usd_balance() * 0.999 * 100) / 100))
+                if amount < MIN_TRADE_USD:
+                    self._log(order, "LIVE", "skipped", "not enough USD")
+                    continue
+            try:
+                res = self.client.create_transaction(self.wallets[source]["id"], self.wallets[dest]["id"], amount, order.min_rate)
+            except Exception as exc:
+                self._log(order, "LIVE", "error", str(exc))
+                log.error("trade failed, stopping the remaining orders: %s", exc)
+                raise
+            self._count += 1
+            self._log(order, "LIVE", "ok", str(res))
+            print(f"  [live] {order.describe()}  -> done")
+            results.append(res)
+        return results

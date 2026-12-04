@@ -1,0 +1,180 @@
+"""Monte Carlo rank optimizer.
+
+We are ranked, not paid by profit, so the question is never "what makes the most money"
+but "which position gives the best chance of finishing in the top K". For each candidate
+position we simulate thousands of BTC/ETH paths to the end of the round, move every
+competitor with its estimated exposure, and count how often we finish in the top K.
+
+Model, in plain words:
+- BTC and ETH returns to the end of the round: correlated, fat-tailed (Student t),
+  with an optional expected move (your "view"; zero by default).
+- Each competitor keeps roughly its current exposure, plus random changes that grow
+  with the time left (they will trade too), plus its own leftover noise.
+- Our cost of switching: 0.25% fee on each traded leg, plus the 2% loan fee and any
+  overnight loan interest for short positions.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+import numpy as np
+
+from .config import FEE, LOAN_DAILY_INTEREST, LOAN_FEE
+from .market import MarketStats
+
+
+@dataclass(frozen=True)
+class Allocation:
+    name: str
+    w_btc: float
+    w_eth: float
+
+    @property
+    def is_long_only(self) -> bool:
+        return self.w_btc >= 0 and self.w_eth >= 0 and self.w_btc + self.w_eth <= 1.0 + 1e-9
+
+
+@dataclass
+class Competitor:
+    team_id: str
+    name: str
+    value: float
+    w_btc: float
+    w_eth: float
+    idio_vol_h: float = 0.0
+
+
+@dataclass
+class Outcome:
+    allocation: Allocation
+    p_target: float        # chance of finishing in the top K
+    p_first: float         # chance of finishing 1st
+    expected_rank: float
+    expected_value: float
+    p10_value: float       # bad case: 10th percentile of final value
+    cost: float            # fees paid to switch into this allocation
+
+
+def simulate_market(n_sims: int, horizon_h: float, stats: MarketStats, *, view_btc: float = 0.0,
+                    view_eth: float = 0.0, df: float = 4.0, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Simple returns of BTC and ETH from now to the end of the round."""
+    h = max(float(horizon_h), 1e-6)
+    corr = float(np.clip(stats.corr, -0.99, 0.99))
+    chol = np.linalg.cholesky(np.array([[1.0, corr], [corr, 1.0]]))
+    z = rng.standard_normal((n_sims, 2)) @ chol.T
+    if df and df > 2:
+        # Shared chi-square: both coins crash together in the tails, like real crypto.
+        g = rng.chisquare(df, n_sims) / df
+        z = z / np.sqrt(g)[:, None] * np.sqrt((df - 2) / df)
+    sig = np.array([stats.vol_btc_h, stats.vol_eth_h]) * np.sqrt(h)
+    mu = np.log1p([view_btc, view_eth]) - 0.5 * sig ** 2
+    x = np.clip(mu + sig * z, -10 * sig, 10 * sig)
+    r = np.expm1(x)
+    return r[:, 0], r[:, 1]
+
+
+def switching_cost(value: float, current: Allocation, target: Allocation, *, fee: float = FEE,
+                   loan_fee: float = LOAN_FEE, loan_nights: int = 0,
+                   daily_interest: float = LOAN_DAILY_INTEREST) -> float:
+    """USD cost of moving from current to target weights."""
+    turnover = abs(target.w_btc - current.w_btc) + abs(target.w_eth - current.w_eth)
+    cost = fee * turnover * value
+    for cur, tgt in ((current.w_btc, target.w_btc), (current.w_eth, target.w_eth)):
+        newly_borrowed = max(0.0, -tgt) - max(0.0, -cur)
+        if newly_borrowed > 0:
+            cost += loan_fee * newly_borrowed * value
+    short_total = max(0.0, -target.w_btc) + max(0.0, -target.w_eth)
+    cost += daily_interest * loan_nights * short_total * value
+    return cost
+
+
+def exposure_uncertainty(horizon_h: float) -> float:
+    """How much a competitor's exposure may drift before the end (standard deviation).
+
+    0.1 for the next few minutes, rising to 0.3 when two days or more are left.
+    """
+    return 0.1 + 0.2 * min(1.0, max(horizon_h, 0.0) / 48.0)
+
+
+def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocation],
+             competitors: Sequence[Competitor], target_rank: int, horizon_h: float, stats: MarketStats, *,
+             n_sims: int = 20000, seed: int | None = 7, view_btc: float = 0.0, view_eth: float = 0.0,
+             loan_nights: int = 0, exposure_sd: float | None = None) -> list[Outcome]:
+    """Score every candidate. Best first (highest chance of top K, then expected value)."""
+    rng = np.random.default_rng(seed)
+    rb, re = simulate_market(n_sims, horizon_h, stats, view_btc=view_btc, view_eth=view_eth, rng=rng)
+    comps = [c for c in competitors if np.isfinite(c.value) and c.value > 0]
+    if comps:
+        v = np.array([c.value for c in comps])
+        wb = np.nan_to_num(np.array([c.w_btc for c in comps]))
+        we = np.nan_to_num(np.array([c.w_eth for c in comps]))
+        idio = np.nan_to_num(np.array([c.idio_vol_h for c in comps])) * np.sqrt(max(horizon_h, 0.0))
+        sd = exposure_uncertainty(horizon_h) if exposure_sd is None else exposure_sd
+        n = len(comps)
+        wb_s = wb[None, :] + rng.normal(0.0, sd / np.sqrt(2), (n_sims, n))
+        we_s = we[None, :] + rng.normal(0.0, sd / np.sqrt(2), (n_sims, n))
+        growth = 1.0 + rb[:, None] * wb_s + re[:, None] * we_s + idio[None, :] * rng.standard_normal((n_sims, n))
+        comp_final = v[None, :] * np.maximum(growth, 0.0)
+    else:
+        comp_final = np.zeros((n_sims, 0))
+
+    outcomes: list[Outcome] = []
+    for alloc in candidates:
+        cost = switching_cost(my_value, current, alloc, loan_nights=loan_nights)
+        mine = (my_value - cost) * (1.0 + alloc.w_btc * rb + alloc.w_eth * re)
+        rank = 1 + (comp_final > mine[:, None]).sum(axis=1)
+        outcomes.append(Outcome(
+            allocation=alloc,
+            p_target=float(np.mean(rank <= target_rank)),
+            p_first=float(np.mean(rank == 1)),
+            expected_rank=float(rank.mean()),
+            expected_value=float(mine.mean()),
+            p10_value=float(np.percentile(mine, 10)),
+            cost=float(cost),
+        ))
+    outcomes.sort(key=lambda o: (-o.p_target, -o.expected_value))
+    return outcomes
+
+
+def default_candidates(current: Allocation, competitors: Sequence[Competitor], target_rank: int, *,
+                       allow_short: bool = False, short_size: float = 0.5) -> list[Allocation]:
+    """A small menu of positions worth comparing, including copies of the teams at the cutoff."""
+    menu = [
+        Allocation("Hold (current)", current.w_btc, current.w_eth),
+        Allocation("Cash", 0.0, 0.0),
+        Allocation("BTC 50%", 0.5, 0.0),
+        Allocation("BTC 100%", 1.0, 0.0),
+        Allocation("ETH 50%", 0.0, 0.5),
+        Allocation("ETH 100%", 0.0, 1.0),
+        Allocation("BTC 50% / ETH 50%", 0.5, 0.5),
+    ]
+    ranked = sorted((c for c in competitors if np.isfinite(c.value)), key=lambda c: -c.value)
+    # Teams just inside and just outside the cutoff are the ones we race against.
+    for k in (target_rank - 1, target_rank):
+        if 0 <= k < len(ranked):
+            c = ranked[k]
+            if np.isfinite(c.w_btc) and np.isfinite(c.w_eth):
+                wb, we = float(c.w_btc), float(c.w_eth)
+                if not allow_short:
+                    wb, we = max(wb, 0.0), max(we, 0.0)
+                    total = wb + we
+                    if total > 1.0:
+                        wb, we = wb / total, we / total
+                menu.append(Allocation(f"Copy #{k + 1} {c.name}", round(wb, 2), round(we, 2)))
+    if allow_short:
+        menu += [Allocation(f"Short BTC {short_size:.0%}", -short_size, 0.0),
+                 Allocation(f"Short ETH {short_size:.0%}", 0.0, -short_size)]
+    return _dedupe(menu)
+
+
+def _dedupe(menu: Iterable[Allocation]) -> list[Allocation]:
+    seen: set[tuple[float, float]] = set()
+    out = []
+    for a in menu:
+        key = (round(a.w_btc, 2), round(a.w_eth, 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(a)
+    return out

@@ -1,0 +1,13 @@
+[project]
+name = "monte-carlo-casino"
+version = "0.1.0"
+description = "Tools for the trade'm 2026 crypto trading competition"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.31", "numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

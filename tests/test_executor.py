@@ -1,0 +1,106 @@
+import pytest
+
+from tradem.executor import Executor, Holdings, min_rate, plan_rebalance
+
+PRICES = {"BTC": 52_000.0, "ETH": 2_450.0}
+WALLETS = {"USD": {"id": "W_USD"}, "BTC": {"id": "W_BTC"}, "ETH": {"id": "W_ETH"}}
+
+
+def test_all_cash_to_all_eth_is_one_buy_of_everything():
+    orders = plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1)
+    assert len(orders) == 1
+    o = orders[0]
+    assert (o.side, o.coin, o.amount_from_source) == ("BUY", "ETH", 1_000_000.0)
+    assert o.min_rate == pytest.approx(1 / (2450 * 1.0025) * 0.995)
+
+
+def test_switching_coins_sells_first_then_buys_with_the_proceeds():
+    eth = 1_000_000 / 2450
+    orders = plan_rebalance(Holdings(0, 0, eth), PRICES, 1, 0)
+    assert [(o.side, o.coin) for o in orders] == [("SELL", "ETH"), ("BUY", "BTC")]
+    assert orders[0].amount_from_source == pytest.approx(eth)
+    assert orders[1].amount_from_source == pytest.approx(1_000_000 * 0.9975, abs=0.01)
+
+
+def test_small_drift_inside_the_band_does_nothing():
+    v = 1_000_000
+    h = Holdings(v * 0.51, v * 0.49 / PRICES["BTC"], 0)
+    assert plan_rebalance(h, PRICES, 0.5, 0, band=0.02) == []
+
+
+def test_target_zero_sells_the_whole_balance():
+    h = Holdings(500_000, 3.0, 0)
+    orders = plan_rebalance(h, PRICES, 0, 0)
+    assert len(orders) == 1 and orders[0].side == "SELL" and orders[0].amount_from_source == 3.0
+
+
+def test_partial_target_buys_only_the_difference():
+    orders = plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0.25, 0.25)
+    assert sorted(o.amount_from_source for o in orders) == [250_000.0, 250_000.0]
+
+
+@pytest.mark.parametrize("btc,eth", [(-0.1, 0), (0.7, 0.5), (0, 1.5)])
+def test_shorts_and_leverage_are_refused(btc, eth):
+    with pytest.raises(ValueError):
+        plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, btc, eth)
+
+
+def test_min_rate_directions():
+    assert min_rate("SELL", 100.0, fee=0.0025, slippage=0.01) == pytest.approx(100 * 0.9975 * 0.99)
+    assert min_rate("BUY", 100.0, fee=0.0025, slippage=0.01) == pytest.approx(0.99 / (100 * 1.0025))
+    with pytest.raises(ValueError):
+        min_rate("HOLD", 100.0)
+
+
+class SpyClient:
+    def __init__(self):
+        self.sent = []
+
+    def create_transaction(self, src, dst, amount, rate):
+        self.sent.append((src, dst, amount, rate))
+        return {"transaction": {"state": "done"}}
+
+
+def test_dry_run_sends_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    orders = plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1)
+    Executor(client, WALLETS, live=False).execute(orders)
+    assert client.sent == []
+    assert (tmp_path / "logs" / "trades.csv").exists()
+
+
+def test_live_sends_to_the_right_wallets(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    eth = 1_000_000 / 2450
+    orders = plan_rebalance(Holdings(0, 0, eth), PRICES, 1, 0)
+    Executor(client, WALLETS, live=True).execute(orders)
+    assert [(s, d) for s, d, _, _ in client.sent] == [("W_ETH", "W_USD"), ("W_USD", "W_BTC")]
+
+
+def test_live_buy_is_capped_by_the_real_usd_balance(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    orders = plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1)
+    Executor(client, WALLETS, live=True, usd_balance=lambda: 900_000.0).execute(orders)
+    assert client.sent[0][2] == pytest.approx(899_100.0)
+
+
+def test_kill_switch_blocks_everything(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "STOP").write_text("")
+    client = SpyClient()
+    with pytest.raises(RuntimeError, match="kill switch"):
+        Executor(client, WALLETS, live=True).execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
+    assert client.sent == []
+
+
+def test_daily_trade_budget(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    ex = Executor(client, WALLETS, live=True, max_trades_per_day=1)
+    ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
+    with pytest.raises(RuntimeError, match="budget"):
+        ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 1, 0))
+    assert len(client.sent) == 1

@@ -1,0 +1,11 @@
+# secrets and local state
+.env
+STOP
+logs/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
