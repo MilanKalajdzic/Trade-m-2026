@@ -1,6 +1,6 @@
 import numpy as np
 
-from tradem.checks import compare_with_market, implied_prices, tie_order
+from tradem.checks import compare_with_market, implied_prices, last_live_trade, tie_order
 
 
 def entry(i, name, value="1000000"):
@@ -30,3 +30,14 @@ def test_implied_prices_and_spike_detection():
     mp = np.full(len(mt), 45_000.0)
     res = compare_with_market(imp, mt, mp)
     assert res["snapshots"] == 3 and res["spiked"] == 1
+
+
+def test_last_live_trade_skips_dry_runs_and_tests(tmp_path):
+    from tradem.executor import append_trade_log
+    path = str(tmp_path / "trades.csv")
+    assert last_live_trade(path) is None
+    append_trade_log(path, "LIVE", "BUY", "BTC", 100000, 100000, 1e-5, "ok", "chunk 5/5")
+    first = last_live_trade(path)
+    append_trade_log(path, "DRY", "SELL", "BTC", 1, 1, 1, "skipped")
+    append_trade_log(path, "TEST", "SELL", "BTC", 1, 1, 1, "ok", "selftest")
+    assert last_live_trade(path) == first

@@ -362,26 +362,33 @@ def cmd_leaderboard(args) -> None:
 
 
 def cmd_valuationcheck(args) -> None:
-    from tradem.checks import compare_with_market, implied_prices
+    from tradem.checks import compare_with_market, implied_prices, last_live_trade
     from tradem.history import DEFAULT_PATH, load_history
     from tradem.market import Coinbase as CB
 
     client = engine.make_client()
     acc = engine.load_account(client)
     h = acc.holdings
-    held = [(c, u) for c, u in (("BTC", h.btc), ("ETH", h.eth)) if u > 0]
+    # Coins worth under $5 (leftover change from tests) count as cash.
+    dust = {c: u for c, u in (("BTC", h.btc), ("ETH", h.eth)) if 0 < u * acc.prices[c] < MIN_TRADE_USD}
+    held = [(c, u) for c, u in (("BTC", h.btc), ("ETH", h.eth)) if u > 0 and c not in dust]
     if len(held) != 1 or h.has_debt:
         print("Hold exactly one coin (and no short) for this check, e.g. python bot.py rebalance --btc 0.5 --live,")
         print("then keep watch or record running for an hour without trading.")
         return
     coin, units = held[0]
+    usd = h.usd + sum(u * acc.prices[c] for c, u in dust.items())
     me = engine.find_me(client.ranking(), acc.account_id)
     end = _now()
     start = end - timedelta(hours=args.hours)
+    last = last_live_trade(os.path.join(LOG_DIR, "trades.csv"))
+    if last and last + timedelta(seconds=30) > start:
+        start = last + timedelta(seconds=30)
+        print(f"Using valuations after our last trade ({_cet(last)} Polish time).")
     recs = load_history(DEFAULT_PATH, start, end)
-    imp = implied_prices(recs, me, h.usd, units)
+    imp = implied_prices(recs, me, usd, units)
     if len(imp) < 2:
-        print(f"Only {len(imp)} recorded valuation(s) of our team in the last {args.hours:g}h. Keep watch or record running.")
+        print(f"Only {len(imp)} recorded valuation(s) of our team since {_cet(start)}. Keep watch or record running.")
         return
     t, c = CB().closes(coin, start - timedelta(minutes=5), end, granularity=60)
     res = compare_with_market(imp, t, c)

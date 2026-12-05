@@ -7,7 +7,10 @@ implied_prices: which BTC/ETH price the 10-minute valuations used, worked out fr
 """
 from __future__ import annotations
 
+import csv
+import os
 from collections import defaultdict
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -72,3 +75,15 @@ def compare_with_market(implied: list[tuple[float, float]], market_times: np.nda
         "spiked": sum(d > threshold for d in devs),
         "median_dev": float(np.median(devs)) if devs else float("nan"),
     }
+
+
+def last_live_trade(path: str) -> datetime | None:
+    """Time of our most recent live order, loan or repayment in logs/trades.csv."""
+    if not os.path.exists(path):
+        return None
+    last = None
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("mode") == "LIVE" and row.get("status") == "ok":
+                last = row.get("time")
+    return datetime.fromisoformat(last) if last else None
