@@ -471,13 +471,13 @@ def cmd_advise(args) -> None:
     _print_advice(acc.value, advice, k, horizon, ctx)
 
 
-def _guard(client, args):
+def _guard(client, args, max_wait_s: float = 180.0):
     """Waits out platform price spikes before each trade (the platform ignores our price limit)."""
     if getattr(args, "no_guard", False):
         return None
     from tradem.execution import PriceGuard
     cb = Coinbase(timeout=5)
-    return PriceGuard(client, cb.spot, max_dev=getattr(args, "max_dev", 0.003))
+    return PriceGuard(client, cb.spot, max_dev=getattr(args, "max_dev", 0.003), max_wait_s=max_wait_s)
 
 
 def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
@@ -489,13 +489,13 @@ def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
                     on_bad_fill=(lambda msg: alerter.send(msg)) if alerter else None)
 
 
-def _desk(client, acc, args) -> ShortDesk:
+def _desk(client, acc, args, max_wait_s: float = 180.0) -> ShortDesk:
     if not acc.account_id:
         raise RuntimeError("no account id: set TRADEM_ACCOUNT_ID")
     def coin_balance(coin: str) -> float:
         return _account(client).holdings.coin(coin)
     return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"),
-                     guard=_guard(client, args), coin_balance=coin_balance)
+                     guard=_guard(client, args, max_wait_s), coin_balance=coin_balance)
 
 
 def _confirm(args, what: str) -> bool:
@@ -628,8 +628,10 @@ def cmd_watch_lockin(args) -> None:
                 print("  New round started: forgetting the lock from practice trading.")
                 if args.live:
                     chase.save_state(state_path, state)
+            mins = to_midnight()
             action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
-                                          minutes_to_midnight=to_midnight(), round_over=now > rnd["end"])
+                                          minutes_to_midnight=mins, round_over=now > rnd["end"],
+                                          roll_before_min=chase.roll_before(now, rnd["end"], mins))
             if time.time() - last_rank_check > 600:
                 ranking = client.ranking()
                 me = engine.find_me(ranking, acc.account_id)
@@ -668,8 +670,9 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
     """Carry out enter / lock / roll_close. Returns True when the account ended where it should."""
     mode = "" if args.live else "[dry run] "
     if acc.holdings.has_debt:                         # a short is open: close it first
-        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth},
-                                       slippage=args.slippage, force=action == "roll_close")
+        forced = action == "roll_close"      # before midnight / round end: wait at most a minute for a spike
+        _desk(client, acc, args, 60.0 if forced else 180.0).close(
+            acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage, force=forced)
         alerter.send(mode + reason)
         if action != "enter":
             return True

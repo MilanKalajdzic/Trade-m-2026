@@ -94,3 +94,19 @@ def test_a_practice_lock_is_forgotten_when_the_round_starts():
     s2 = st("locked")
     s2.locked_at = (start + timedelta(hours=5)).isoformat()                    # a real lock stays
     assert not chase.refresh_state(s2, start + timedelta(hours=6), start) and s2.mode == "locked"
+
+
+def test_last_night_closes_at_2345_other_nights_at_2340():
+    end = datetime(2026, 12, 11, 23, 59, 59, tzinfo=CET)
+    last = datetime(2026, 12, 11, 23, 30, tzinfo=CET)
+    assert chase.roll_before(last, end, 30.0) == 15.0
+    assert chase.roll_before(last - timedelta(days=1), end, 30.0) == 20.0
+    assert chase.roll_before(end + timedelta(minutes=5), end, 24 * 60 - 5) == 20.0   # round over: no change
+    # 17 minutes to midnight: an ordinary night closes, the last night keeps the short until 23:45.
+    for roll, expected in ((20.0, "roll_close"), (15.0, "hold")):
+        action, _ = chase.decide(st(), 999_000, -0.97, direction="short", lock_gain=0.0025,
+                                 minutes_to_midnight=17, fee=0.002, roll_before_min=roll)
+        assert action == expected
+    action, _ = chase.decide(st(), 999_000, -0.97, direction="short", lock_gain=0.0025,
+                             minutes_to_midnight=15, fee=0.002, roll_before_min=15.0)
+    assert action == "roll_close"

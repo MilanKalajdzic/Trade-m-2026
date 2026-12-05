@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from .config import FEE, START_VALUE
 
 ROLL_BEFORE_MIN = 20.0     # close a short this many minutes before midnight
+LAST_NIGHT_ROLL_BEFORE_MIN = 15.0   # a round's last night: close at 23:45, before the 23:50 valuation
 REOPEN_AFTER_MIN = 10.0    # open it again this many minutes after midnight
 
 
@@ -69,9 +70,21 @@ def refresh_state(state: ChaseState, now: datetime, round_start: datetime) -> bo
     return False
 
 
+def roll_before(now: datetime, round_end: datetime, minutes_to_midnight: float) -> float:
+    """Minutes before midnight at which a short is closed.
+
+    On a round's last night the short is kept open a little longer (until 23:45), but it is still
+    closed before the 23:50 valuation, with 5 minutes to spare for a retry: no loan may be open at
+    a valuation that can count (the leaderboard does not subtract loans).
+    """
+    if now <= round_end and (round_end - now).total_seconds() / 60.0 < minutes_to_midnight + 1.0:
+        return LAST_NIGHT_ROLL_BEFORE_MIN
+    return ROLL_BEFORE_MIN
+
+
 def decide(state: ChaseState, value: float, eth_exposure: float, *, direction: str, lock_gain: float,
            minutes_to_midnight: float, start_value: float = START_VALUE, fee: float = FEE,
-           round_over: bool = False) -> tuple[str, str]:
+           round_over: bool = False, roll_before_min: float = ROLL_BEFORE_MIN) -> tuple[str, str]:
     """(action, reason). Actions: hold, enter, lock, roll_close, wait.
 
     eth_exposure: net ETH value over portfolio value (negative when short). BTC is not used.
@@ -92,7 +105,7 @@ def decide(state: ChaseState, value: float, eth_exposure: float, *, direction: s
     if value >= level:
         return "lock", f"value ${value:,.2f} reached the target ${level:,.2f}: lock in (cash)"
     if direction == "short":
-        if minutes_to_midnight <= ROLL_BEFORE_MIN:
+        if minutes_to_midnight <= roll_before_min:
             if not flat:
                 return "roll_close", f"midnight in {minutes_to_midnight:.0f} min: close the short (10% interest at 00:00)"
             return "wait", "too close to midnight to open a short"
