@@ -700,9 +700,153 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
     return True
 
 
+def _field_competitors(client, cb, acc, ranking):
+    """The other teams as the optimizer sees them (estimated weights, how often they trade).
+    Falls back to leaderboard values with no exposure when there is not enough history yet."""
+    from tradem.tournament import Competitor
+    me = engine.find_me(ranking, acc.account_id)
+    try:
+        comps = engine.to_competitors(engine.build_field(client, cb), me, acc.prices, ranking)
+    except Exception as exc:
+        print(f"  (could not estimate the field: {exc})")
+        comps = []
+    if comps:
+        return comps, me
+    from tradem.config import START_VALUE
+    from tradem.tournament import switch_rate
+    winners = engine.tie_winners(ranking, me)
+    out = []
+    for e in ranking:
+        if str(e.get("id")) == me:
+            continue
+        v = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
+        idle = v == START_VALUE                 # never traded: stays exactly at $1M
+        out.append(Competitor(str(e.get("id")), str(e.get("name")), v, 0.0, 0.0,
+                              switch_rate_h=switch_rate(0, 0.0, idle), w_sd=0.0 if idle else 0.3,
+                              wins_ties=str(e.get("id")) in winners))
+    return out, me
+
+
+def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, rnd: dict, now: datetime, args):
+    """Solve the Bellman plan for the rest of the round from the live field."""
+    import math as _math
+    from tradem import bellman
+    from tradem.events import extra_variance
+    ranking = client.ranking()
+    comps, me = _field_competitors(client, cb, acc, ranking)
+    ctx = _context(cb)
+    hours = max(1, _math.ceil((rnd["end"] - now).total_seconds() / 3600.0))
+    sig, rolls = bellman.step_inputs(now, hours, ctx.stats.vol_eth_h, rnd["end"])
+    m, cut = bellman.cutoff_samples(comps, k, hours, ctx.stats, n_sims=args.sims,
+                                    extra_var=extra_variance(now, hours))
+    current = bellman.nearest_position(eth_exposure)
+    t0 = time.time()
+    plan = bellman.solve(value, acc.prices["ETH"], hours, sig, m, cut, current=current, roll_after=rolls,
+                         sticky=args.sticky)
+    chances = plan.chances(value, acc.prices["ETH"])
+    best = int(np.argmax(chances))
+    menu = " | ".join(f"{bellman.position_name(e)} {c:.1%}" for e, c in zip(plan.exposures, chances))
+    rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
+    print(f"  Plan for the top {k}: {hours}h left, {len(comps)} other teams, ETH vol "
+          f"{ctx.stats.vol_eth_h * _math.sqrt(24):.1%}/day, solved in {time.time() - t0:.1f}s"
+          + (f", we are #{rank}" if rank else ""))
+    print(f"  Chance of the top {k} if we switch now: {menu}  -> best: {bellman.position_name(plan.exposures[best])}")
+    return plan, float(chances[best]), rank, len(ranking)
+
+
+def _bellman_execute(client, acc, step, args, alerter) -> None:
+    """Move from the current position to step.target (ETH weight; negative = short with a loan)."""
+    mode = "" if args.live else "[dry run] "
+    forced = step.action == "roll_close"
+    if acc.holdings.has_debt:
+        _desk(client, acc, args, 60.0 if forced else 180.0).close(
+            acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage, force=forced)
+        acc = _account(client)
+        if acc.holdings.has_debt:        # dry run: nothing was bought back
+            alerter.send(mode + step.reason)
+            return
+    if step.target < 0:
+        crypto_usd = acc.holdings.btc * acc.prices["BTC"] + acc.holdings.eth * acc.prices["ETH"]
+        if crypto_usd >= MIN_TRADE_USD:
+            _executor(client, acc, args, alerter).execute(
+                plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0, slippage=args.slippage))
+            acc = _account(client)
+        _desk(client, acc, args).open("ETH", abs(step.target) * acc.value, acc.prices["ETH"], acc.holdings.usd,
+                                      slippage=args.slippage)
+    else:
+        orders = plan_rebalance(acc.holdings, acc.prices, 0.0, step.target, band=0.0, slippage=args.slippage)
+        if orders:
+            _executor(client, acc, args, alerter).execute(orders)
+    alerter.send(mode + step.reason)
+
+
+def cmd_watch_bellman(args) -> None:
+    """Bellman controller: re-solve the plan every hour from the live field, act on it every minute."""
+    from tradem import bellman, chase
+    from tradem.history import RankingRecorder
+
+    client = engine.make_client()
+    cb = Coinbase(timeout=5)
+    alerter = Alerter()
+    recorder = RankingRecorder(client)
+    interval = args.interval or 60
+    rnd = ROUNDS[args.round]
+    k = args.goal_rank or rnd["target_rank"]
+    mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
+    print(f"Bellman controller: the position with the best chance of the top {k}, re-planned every "
+          f"{args.replan:g} min. Round: {args.round}. Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
+    alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
+    plan, plan_t0, p_best, rank_txt = None, 0.0, float("nan"), ""
+    last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
+    while True:
+        try:
+            acc = _account(client)
+            value = _rule_value(acc, cb, args.max_dev)
+            eth_exposure = (acc.holdings.net("ETH") * acc.prices["ETH"] + acc.holdings.net("BTC") * acc.prices["BTC"]) \
+                / acc.value if acc.value > 0 else 0.0
+            now = _now()
+            round_over = now > rnd["end"]
+            if not round_over and (plan is None or time.time() - plan_t0 >= args.replan * 60):
+                plan, p_best, rank, n = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args)
+                plan_t0 = time.time()
+                rank_txt = f"  rank {rank}/{n}" if rank else ""
+            mins = minutes_to_midnight()
+            step = bellman.decide_live(plan, (time.time() - plan_t0) / 3600.0, value, acc.prices["ETH"], eth_exposure,
+                                       minutes_to_midnight=mins, roll_before_min=chase.roll_before(now, rnd["end"], mins),
+                                       reopen_after_min=chase.REOPEN_AFTER_MIN, round_over=round_over,
+                                       last_switch=last_switch, now_s=time.time(),
+                                       cooldown_min=20.0 if args.cooldown is None else args.cooldown)
+            shown = (step.action, step.target, rank_txt)
+            if shown != last_shown or time.time() - last_print >= 600:
+                print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  "
+                      f"P(top {k}) {p_best:.1%}  {step.reason}")
+                last_shown, last_print = shown, time.time()
+            if step.action in ("switch", "roll_close"):
+                if not args.auto:
+                    key = (step.action, step.target)
+                    if key != getattr(cmd_watch_bellman, "_last_alert", None):
+                        alerter.send(f"Plan says: {step.reason} (auto-trading is off).")
+                        cmd_watch_bellman._last_alert = key
+                elif step.action == "switch" and time.time() < pause_until:
+                    pass
+                else:
+                    _bellman_execute(client, acc, step, args, alerter)
+                    last_switch = (time.time(), step.current, step.target, acc.prices["ETH"])
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(f"!! {type(exc).__name__}: {exc}")
+            print("  Pausing new positions for 5 minutes.")
+            pause_until = time.time() + 300
+            alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
+        _sleep_recording(interval, recorder)
+
+
 def cmd_watch(args) -> None:
     if args.strategy == "lockin":
         return cmd_watch_lockin(args)
+    if args.strategy == "bellman":
+        return cmd_watch_bellman(args)
     from tradem.history import RankingRecorder
 
     client = engine.make_client()
@@ -711,7 +855,8 @@ def cmd_watch(args) -> None:
     recorder = RankingRecorder(client)
     ctx, ctx_time = _context(cb), time.time()
     settings = Settings(auto=args.auto, auto_cover=args.auto or args.auto_cover, allow_short=args.allow_short,
-                        min_edge=args.min_edge, cooldown_min=args.cooldown, guard_min=args.guard)
+                        min_edge=args.min_edge, cooldown_min=60.0 if args.cooldown is None else args.cooldown,
+                        guard_min=args.guard)
     os.makedirs(LOG_DIR, exist_ok=True)
     advice_log = os.path.join(LOG_DIR, "advice.csv")
     trading = "LIVE" if args.live else "dry run"
@@ -866,9 +1011,15 @@ def build_parser() -> argparse.ArgumentParser:
     w = add("watch", help="run the strategy in a loop (lock-in by default), optionally trade")
     advice_args(w)
     trade_args(w)
-    w.add_argument("--strategy", choices=["lockin", "optimizer"], default="lockin",
+    w.add_argument("--strategy", choices=["lockin", "bellman", "optimizer"], default="lockin",
                    help="lockin (default): chase with ETH until the target, then cash. "
+                        "bellman: the dynamic-programming controller (best chance of the top K). "
                         "optimizer: follow the Monte Carlo optimizer")
+    w.add_argument("--goal-rank", type=int, default=None,
+                   help="bellman: finish in the top this many (default: 20 elimination, 3 final)")
+    w.add_argument("--replan", type=float, default=60.0, help="bellman: minutes between re-plans (default 60)")
+    w.add_argument("--sticky", type=float, default=0.002,
+                   help="bellman: switch only for this much more chance (default 0.002 = 0.2 points)")
     w.add_argument("--direction", choices=["long", "short"], default=os.environ.get("TRADEM_DIRECTION", "short"),
                    help="chase short ETH (default: a loan, rolled every midnight) or long ETH. Or TRADEM_DIRECTION")
     w.add_argument("--target", type=float, default=None,
@@ -881,7 +1032,8 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")
     w.add_argument("--guard", type=float, default=20.0, help="minutes before midnight to close shorts (default 20)")
     w.add_argument("--min-edge", type=float, default=0.05, help="min gain in P(top K) before trading (default 0.05)")
-    w.add_argument("--cooldown", type=float, default=60, help="minutes between trades (default 60)")
+    w.add_argument("--cooldown", type=float, default=None,
+                   help="minutes between trades (optimizer, default 60); bellman: before switching back (default 20)")
     w.set_defaults(fn=cmd_watch)
 
     return p

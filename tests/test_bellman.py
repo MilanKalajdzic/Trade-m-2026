@@ -1,0 +1,163 @@
+import math
+from datetime import datetime, timedelta
+
+import numpy as np
+import pytest
+
+import bot
+from tests.test_selftest import FakePlatform
+from tests.test_watch import run_cycles
+from tradem import bellman as B
+from tradem.config import CET
+from tradem.events import Event
+
+WALL = 1_000_000.0
+
+
+def idle_wall(n=4000, sigma_t=0.05):
+    m = np.random.default_rng(0).normal(0.0, sigma_t, n)
+    return m, np.full(n, WALL)
+
+
+def test_kernel_is_a_martingale_with_fat_tails():
+    p = B.kernel(0.01, 0.01, 5, B.default_z())
+    moves = (np.arange(11) - 5) * 0.01
+    assert p.sum() == pytest.approx(1.0)
+    assert np.sum(p * np.exp(moves)) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_cutoff_table_counts_ties_against_us():
+    lv = math.log(WALL) + np.array([-0.001, 0.0, 0.001])
+    m, c = idle_wall()
+    F = B.cutoff_table(lv, np.array([0.0]), m, c)
+    assert F[:, 0].tolist() == [0.0, 0.0, 1.0]          # exactly at the wall is a lost tie
+    assert np.all(B.cutoff_table(lv, np.array([0.0]), m, None) == 1.0)   # fewer than K teams
+
+
+def test_cutoff_table_follows_the_market():
+    rng = np.random.default_rng(1)
+    m = rng.normal(0, 0.05, 20000)
+    c = WALL * np.exp(m)                                 # an all-long field
+    lv = np.array([math.log(WALL)])
+    F = B.cutoff_table(lv, np.array([-0.05, 0.05]), m, c)
+    assert F[0, 0] > 0.9 and F[0, 1] < 0.1               # cash beats them when ETH falls
+
+
+def test_switch_costs():
+    assert B.switch_cost(0.0, 1.0, fee=0.001, loan_fee=0.002) == pytest.approx(0.001)
+    assert B.switch_cost(0.0, -0.5, fee=0.001, loan_fee=0.002) == pytest.approx(0.0005 + 0.001)
+    # One loan at a time: resizing a short closes it and opens a new one.
+    assert B.switch_cost(-0.97, -0.5, fee=0.001, loan_fee=0.002) == pytest.approx(0.001 * 1.47 + 0.002 * 0.5)
+    assert B.switch_cost(1.0, 1.0) == 0.0
+
+
+def test_against_an_idle_wall_it_chases_then_locks_in():
+    m, c = idle_wall(sigma_t=0.01 * math.sqrt(24))
+    plan = B.solve(WALL, 2000.0, 24, 0.01, m, c, current=2, fee=0.001, loan_fee=0.002)
+    cash = B.EXPOSURES.index(0.0)
+    assert plan.action(0, WALL, 2000.0, cash) != cash               # cash at the wall loses the tie: act
+    assert plan.chances(WALL, 2000.0).max() > 0.85
+    long_ = B.EXPOSURES.index(1.0)
+    assert plan.action(2, WALL * 1.01, 2020.0, long_) == cash       # comfortably above the wall: lock in
+    assert plan.action(2, WALL * 1.01, 2020.0, cash) == cash        # and stay there
+
+
+def test_the_plan_keeps_its_promise():
+    """Simulate the policy on random paths: the win rate must match what the plan predicted."""
+    hours, sigma, fee, loan = 12, 0.01, 0.001, 0.002
+    m, c = idle_wall(sigma_t=sigma * math.sqrt(hours))
+    plan = B.solve(WALL, 2000.0, hours, sigma, m, c, current=2, fee=fee, loan_fee=loan, sticky=0.0)
+    predicted = float(plan.chances(WALL, 2000.0).max())
+    rng = np.random.default_rng(5)
+    z = B.default_z()
+    wins = 0
+    n = 600
+    for _ in range(n):
+        v, p, j = WALL, 2000.0, 2
+        for k in range(hours):
+            jn = plan.action(k, v, p, j)
+            v *= 1 - B.switch_cost(B.EXPOSURES[j], B.EXPOSURES[jn], fee, loan)
+            j = jn
+            dm = z[rng.integers(len(z))] * sigma - 0.5 * sigma ** 2
+            v *= 1 + B.EXPOSURES[j] * math.expm1(dm)
+            p *= math.exp(dm)
+        if B.EXPOSURES[j] < 0:
+            v *= 1 - fee * abs(B.EXPOSURES[j])
+        wins += v > WALL
+    assert wins / n == pytest.approx(predicted, abs=0.05)
+
+
+def test_step_inputs_mark_midnight_rolls_and_events():
+    now = datetime(2026, 12, 9, 22, 30, tzinfo=CET)
+    end = datetime(2026, 12, 11, 23, 59, 59, tzinfo=CET)
+    fomc = Event("x", datetime(2026, 12, 9, 23, 0, tzinfo=CET), 0.0, 0.02)
+    sig, rolls = B.step_inputs(now, 50, 0.01, end, events=[fomc])
+    assert sig[0] == pytest.approx(math.hypot(0.01, 0.02)) and sig[1] == pytest.approx(0.01)
+    assert rolls[1] and rolls[25] and rolls.sum() == 2      # 00:00 on Dec 10 and Dec 11
+    _, last = B.step_inputs(datetime(2026, 12, 11, 22, 0, tzinfo=CET), 2, 0.01, end)
+    assert not last.any()                                    # the round's end is not a roll
+
+
+class _Plan:
+    exposures = B.EXPOSURES
+
+    def __init__(self, wants):
+        self.wants = wants
+
+    def action(self, age, value, price, current):
+        return B.EXPOSURES.index(self.wants)
+
+
+@pytest.mark.parametrize("exposure,wants,mins,round_over,expected", [
+    (-0.97, -0.97, 15, False, "roll_close"),     # short near midnight: close
+    (0.0, -0.97, 15, False, "wait"),             # no new short near midnight
+    (0.0, -0.97, 24 * 60 - 5, False, "wait"),    # nor right after it
+    (0.0, -0.97, 600, False, "switch"),
+    (0.0, 0.0, 600, False, "hold"),
+    (-0.97, 1.0, 600, True, "roll_close"),       # round over: buy back
+    (0.0, 1.0, 600, True, "wait"),               # and open nothing
+    (0.48, 1.0, 600, False, "switch"),
+])
+def test_decide_live(exposure, wants, mins, round_over, expected):
+    step = B.decide_live(_Plan(wants), 0.0, WALL, 2000.0, exposure, minutes_to_midnight=mins,
+                         roll_before_min=20, round_over=round_over)
+    assert step.action == expected
+
+
+def test_decide_live_does_not_ping_pong():
+    step = B.decide_live(_Plan(1.0), 0.0, WALL, 2000.0, 0.5, minutes_to_midnight=600, roll_before_min=20,
+                         last_switch=(1000.0, 1.0, 0.5, 2000.0), now_s=1000.0 + 300, cooldown_min=20)
+    assert step.action == "wait"
+    step = B.decide_live(_Plan(1.0), 0.0, WALL, 2000.0, 0.5, minutes_to_midnight=600, roll_before_min=20,
+                         last_switch=(1000.0, 1.0, 0.5, 2000.0), now_s=1000.0 + 1300, cooldown_min=20)
+    assert step.action == "switch"
+    # ETH moved 1% since the last switch: not noise, switch back at once.
+    step = B.decide_live(_Plan(1.0), 0.0, WALL, 2020.0, 0.5, minutes_to_midnight=600, roll_before_min=20,
+                         last_switch=(1000.0, 1.0, 0.5, 2000.0), now_s=1000.0 + 300, cooldown_min=20)
+    assert step.action == "switch"
+
+
+class IdleField(FakePlatform):
+    """Us plus 30 teams that never trade, listed above us at exactly $1M (they win the ties)."""
+
+    def ranking(self):
+        idle = [{"id": f"T{i}", "name": f"Idle {i}", "latestBaseCurrencyBalance": "1000000"} for i in range(30)]
+        value = self.bal["USD"] + sum(self.bal[c] * self.prices[c] for c in ("BTC", "ETH"))
+        return idle + [{"id": "ACC", "name": "Monte Carlo Casino", "latestBaseCurrencyBalance": str(value)}]
+
+
+def test_watch_bellman_enters_then_locks_in_above_the_wall(monkeypatch, tmp_path):
+    p = IdleField(fee=0.001)
+    # Four hours before the end of the elimination round, so the plan is quick to solve.
+    monkeypatch.setattr(bot, "_now", lambda: datetime(2026, 12, 11, 20, 0, tzinfo=CET))
+    monkeypatch.setattr(bot, "minutes_to_midnight", lambda: 240.0)
+    monkeypatch.setattr(bot, "_context", lambda cb: bot.engine.fallback_context())
+    monkeypatch.setattr(bot.engine, "build_field", lambda client, cb: (_ for _ in ()).throw(RuntimeError("no history")))
+    bought = {}
+
+    def eth_up(pl):
+        bought["eth"] = pl.bal["ETH"]                 # what the first cycle bought
+        pl.prices["ETH"] *= 1.02
+    run_cycles(monkeypatch, tmp_path, p, [eth_up, lambda pl: None], argv_extra=["--strategy", "bellman"])
+    assert bought["eth"] > 0                           # went long ETH at the start (shorts cost 2% here)
+    assert p.bal["ETH"] < 0.001 and p.bal["USD"] > WALL   # then locked in above the wall

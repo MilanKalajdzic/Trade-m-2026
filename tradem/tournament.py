@@ -120,6 +120,63 @@ def exposure_uncertainty(horizon_h: float) -> float:
     return 0.1 + 0.2 * min(1.0, max(horizon_h, 0.0) / 48.0)
 
 
+def _field_paths(competitors: Sequence[Competitor], rb: np.ndarray, re: np.ndarray, horizon_h: float, n_sims: int,
+                 rng: np.random.Generator, exposure_sd: float | None, mix_tau_h: float | None
+                 ) -> tuple[np.ndarray, np.ndarray]:
+    """Final values of every competitor on each simulated market path, and who wins ties with us."""
+    comps = [c for c in competitors if np.isfinite(c.value) and c.value > 0]
+    if not comps:
+        return np.zeros((n_sims, 0)), np.zeros(0, dtype=bool)
+    v = np.array([c.value for c in comps])
+    wb = np.nan_to_num(np.array([c.w_btc for c in comps]))
+    we = np.nan_to_num(np.array([c.w_eth for c in comps]))
+    idio = np.nan_to_num(np.array([c.idio_vol_h for c in comps])) * np.sqrt(max(horizon_h, 0.0))
+    n = len(comps)
+    h = max(horizon_h, 0.0)
+    wb_s = np.broadcast_to(wb, (n_sims, n)).copy()
+    we_s = np.broadcast_to(we, (n_sims, n)).copy()
+    rates = [c.switch_rate_h for c in comps]
+    per_team = any(r is not None for r in rates)
+    if per_team or mix_tau_h:
+        # Activity model: a team switches with its own rate to the position of another
+        # team (picked at random) for a random part of the time left. Teams that never
+        # trade keep their exact value, which keeps ties with idle $1M teams intact.
+        default_rate = 1.0 / mix_tau_h if mix_tau_h else 1.0 / 24.0
+        lam = np.array([default_rate if r is None else max(float(r), 0.0) for r in rates])
+        switch = rng.random((n_sims, n)) < (1.0 - np.exp(-lam * h))[None, :]
+        if n > 1:
+            donor = rng.integers(0, n - 1, (n_sims, n))
+            donor += donor >= np.arange(n)[None, :]     # never yourself
+            share = rng.random((n_sims, n))
+            wb_s += np.where(switch, (wb[donor] - wb_s) * share, 0.0)
+            we_s += np.where(switch, (we[donor] - we_s) * share, 0.0)
+        est_sd = np.array([max(float(c.w_sd), 0.0) for c in comps])
+        if exposure_sd is not None:
+            est_sd[:] = exposure_sd
+        elif not per_team:
+            est_sd[:] = 0.1
+    else:
+        est_sd = np.full(n, exposure_uncertainty(horizon_h) if exposure_sd is None else exposure_sd)
+    wb_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
+    we_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
+    growth = 1.0 + rb[:, None] * wb_s + re[:, None] * we_s + idio[None, :] * rng.standard_normal((n_sims, n))
+    comp_final = v[None, :] * np.maximum(growth, 0.0)
+    wins = np.array([bool(c.wins_ties) for c in comps])
+    return comp_final, wins
+
+
+def simulate_field(competitors: Sequence[Competitor], horizon_h: float, stats: MarketStats, *, n_sims: int = 6000,
+                   seed: int | None = 7, view_btc: float = 0.0, view_eth: float = 0.0,
+                   extra_var: tuple[float, float] = (0.0, 0.0), mix_tau_h: float | None = None,
+                   exposure_sd: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """BTC and ETH returns to the end of the round, and every competitor's final value on each path."""
+    rng = np.random.default_rng(seed)
+    rb, re = simulate_market(n_sims, horizon_h, stats, view_btc=view_btc, view_eth=view_eth,
+                             extra_var=extra_var, rng=rng)
+    finals, _ = _field_paths(competitors, rb, re, horizon_h, n_sims, rng, exposure_sd, mix_tau_h)
+    return rb, re, finals
+
+
 def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocation],
              competitors: Sequence[Competitor], target_rank: int, horizon_h: float, stats: MarketStats, *,
              n_sims: int = 20000, seed: int | None = 7, view_btc: float = 0.0, view_eth: float = 0.0,
@@ -142,46 +199,7 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
         p, size = valuation_spike
         rb = rb + (rng.random(n_sims) < p) * size * (1.0 + rb)
         re = re + (rng.random(n_sims) < p) * size * (1.0 + re)
-    comps = [c for c in competitors if np.isfinite(c.value) and c.value > 0]
-    if comps:
-        v = np.array([c.value for c in comps])
-        wb = np.nan_to_num(np.array([c.w_btc for c in comps]))
-        we = np.nan_to_num(np.array([c.w_eth for c in comps]))
-        idio = np.nan_to_num(np.array([c.idio_vol_h for c in comps])) * np.sqrt(max(horizon_h, 0.0))
-        n = len(comps)
-        h = max(horizon_h, 0.0)
-        wb_s = np.broadcast_to(wb, (n_sims, n)).copy()
-        we_s = np.broadcast_to(we, (n_sims, n)).copy()
-        rates = [c.switch_rate_h for c in comps]
-        per_team = any(r is not None for r in rates)
-        if per_team or mix_tau_h:
-            # Activity model: a team switches with its own rate to the position of another
-            # team (picked at random) for a random part of the time left. Teams that never
-            # trade keep their exact value, which keeps ties with idle $1M teams intact.
-            default_rate = 1.0 / mix_tau_h if mix_tau_h else 1.0 / 24.0
-            lam = np.array([default_rate if r is None else max(float(r), 0.0) for r in rates])
-            switch = rng.random((n_sims, n)) < (1.0 - np.exp(-lam * h))[None, :]
-            if n > 1:
-                donor = rng.integers(0, n - 1, (n_sims, n))
-                donor += donor >= np.arange(n)[None, :]     # never yourself
-                share = rng.random((n_sims, n))
-                wb_s += np.where(switch, (wb[donor] - wb_s) * share, 0.0)
-                we_s += np.where(switch, (we[donor] - we_s) * share, 0.0)
-            est_sd = np.array([max(float(c.w_sd), 0.0) for c in comps])
-            if exposure_sd is not None:
-                est_sd[:] = exposure_sd
-            elif not per_team:
-                est_sd[:] = 0.1
-        else:
-            est_sd = np.full(n, exposure_uncertainty(horizon_h) if exposure_sd is None else exposure_sd)
-        wb_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
-        we_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
-        growth = 1.0 + rb[:, None] * wb_s + re[:, None] * we_s + idio[None, :] * rng.standard_normal((n_sims, n))
-        comp_final = v[None, :] * np.maximum(growth, 0.0)
-        wins = np.array([bool(c.wins_ties) for c in comps])
-    else:
-        comp_final = np.zeros((n_sims, 0))
-        wins = np.zeros(0, dtype=bool)
+    comp_final, wins = _field_paths(competitors, rb, re, horizon_h, n_sims, rng, exposure_sd, mix_tau_h)
 
     h = max(horizon_h, 1e-6)
     outcomes: list[Outcome] = []

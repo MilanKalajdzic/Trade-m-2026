@@ -163,7 +163,10 @@ def run_field(w: Window, teams: list[tuple[str, Callable]]) -> tuple[np.ndarray,
     wes = np.zeros((ROUND_H + 1, n))
     for h in range(ROUND_H + 1):
         pb, pe = w.price(h)
+        midnight = 0 < h < ROUND_H and w.is_cet_midnight(h)
         for j, (_, policy) in enumerate(teams):
+            if midnight:
+                books[j].charge_rolling(pb, pe)      # a short kept over 00:00 is rolled
             if h < ROUND_H:
                 target = policy(w, h, books[j])
                 if target is not None:
@@ -348,3 +351,163 @@ def run_backtest(times: np.ndarray, btc: np.ndarray, eth: np.ndarray, *, field_s
         if progress:
             progress(n_done + 1, len(wins))
     return list(results.values())
+
+
+# ------------------------------------------------------------- league: fair, cost-complete runs
+def final_value(book: Book, pb: float, pe: float, fee: float = FEE) -> float:
+    """Value at the end of the round, after buying back any short (no loan may stay open)."""
+    short_usd = max(0.0, -book.btc) * pb + max(0.0, -book.eth) * pe
+    return book.value(pb, pe) - fee * short_usd
+
+
+def run_policy(w: Window, policy, field: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None) -> Book:
+    """Play one round hour by hour. Shorts held over 00:00 pay the roll (like the field's)."""
+    if hasattr(policy, "prepare"):
+        policy.prepare(w, field)
+    book = Book()
+    for h in range(ROUND_H):
+        pb, pe = w.price(h)
+        if h > 0 and w.is_cet_midnight(h):
+            book.charge_rolling(pb, pe)
+        target = policy(w, h, book)
+        if target is not None:
+            book.set_weights(*target, pb, pe, band=0.02)
+    return book
+
+
+class ChasePolicy:
+    """The live chase-and-lock rule (tradem.chase): hold ETH (long or short) until the value
+    reaches start * (1 + lock_gain), then cash for the rest of the round."""
+
+    def __init__(self, direction: str = "short", lock_gain: float = 0.0025, short_size: float = 0.97):
+        self.weight = 1.0 if direction == "long" else -short_size
+        self.lock_gain = lock_gain
+
+    def prepare(self, w: Window, field) -> None:
+        self.locked = False
+
+    def __call__(self, w: Window, h: int, b: Book):
+        from .chase import lock_value
+        pb, pe = w.price(h)
+        if self.locked:
+            return None
+        if b.value(pb, pe) >= lock_value(self.lock_gain):
+            self.locked = True
+            return (0.0, 0.0)
+        return None if abs(b.weights(pb, pe)[1]) > 0.5 else (0.0, self.weight)
+
+
+class BellmanPolicy:
+    """The Bellman controller (tradem.bellman), re-solved every resolve_h hours from what the
+    live bot would see: the field's values, its estimated weights (with error) and how often
+    each team has traded so far."""
+
+    def __init__(self, target_rank: int, *, resolve_h: int = 24, n_sims: int = 6000, dx: float = 0.0015,
+                 exposures=None, exposure_noise: float = 0.1, ties_against_us: bool = True,
+                 sticky: float | None = None, seed: int = 0, z: np.ndarray | None = None):
+        from . import bellman
+        self.k = target_rank
+        self.resolve_h = resolve_h
+        self.n_sims = n_sims
+        self.dx = dx
+        self.exposures = tuple(exposures or bellman.EXPOSURES)
+        self.noise = exposure_noise
+        self.ties = ties_against_us
+        self.sticky = bellman.STICKY if sticky is None else sticky
+        self.seed = seed
+        self.z = z
+
+    def prepare(self, w: Window, field) -> None:
+        self.fv, self.fwb, self.fwe = field
+        self.plan, self.solved_h = None, -10 ** 9
+        self.rng = np.random.default_rng(self.seed + w.start)
+
+    def _solve(self, w: Window, h: int, book: Book) -> None:
+        from . import bellman
+        pb, pe = w.price(h)
+        i = w.offset + h
+        n = self.fv.shape[1]
+        noise = self.rng.normal(0.0, self.noise / np.sqrt(2), (n, 2))
+        comps = []
+        for j in range(n):
+            static = bool(np.all(self.fv[: h + 1, j] == self.fv[0, j]))
+            changes = int(np.sum(np.abs(np.diff(self.fwb[: h + 1, j])) + np.abs(np.diff(self.fwe[: h + 1, j])) > 0.05))
+            nz = (0.0, 0.0) if static else noise[j]
+            comps.append(Competitor(str(j), str(j), float(self.fv[h, j]), float(self.fwb[h, j] + nz[0]),
+                                    float(self.fwe[h, j] + nz[1]), switch_rate_h=switch_rate(changes, h, static),
+                                    w_sd=0.0 if static else self.noise, wins_ties=self.ties))
+        stats = realized_stats(w.btc[i - 168:i + 1], w.eth[i - 168:i + 1])
+        horizon = ROUND_H - h
+        m, cut = bellman.cutoff_samples(comps, self.k, horizon, stats, n_sims=self.n_sims,
+                                        seed=int(self.rng.integers(1 << 31)))
+        rolls = [w.is_cet_midnight(h + s + 1) and h + s + 1 < ROUND_H for s in range(horizon)]
+        current = bellman.nearest_position(book.weights(pb, pe)[1], self.exposures)
+        self.plan = bellman.solve(book.value(pb, pe), pe, horizon, stats.vol_eth_h, m, cut, current=current,
+                                  exposures=self.exposures, roll_after=rolls, dx=self.dx, sticky=self.sticky,
+                                  z=self.z)
+        self.solved_h = h
+
+    def __call__(self, w: Window, h: int, b: Book):
+        from . import bellman
+        if self.plan is None or h - self.solved_h >= self.resolve_h:
+            self._solve(w, h, b)
+        pb, pe = w.price(h)
+        current = bellman.nearest_position(b.weights(pb, pe)[1], self.exposures)
+        j = self.plan.action(h - self.solved_h, b.value(pb, pe), pe, current)
+        return None if j == current else (0.0, self.exposures[j])
+
+
+_LEAGUE: tuple | None = None     # (windows, policies, field_size, mix, seed), shared with forked workers
+
+
+def league_window(index: int) -> dict[str, tuple[int, float, int]]:
+    """Run every policy on one window against one field: {name: (rank, return, trades)}."""
+    wins, policies, field_size, mix, seed = _LEAGUE
+    w = wins[index]
+    rng = np.random.default_rng(seed + w.start)
+    teams = make_field(field_size, rng, mix)
+    fv, fwb, fwe = run_field(w, teams)
+    pb, pe = w.price(ROUND_H)
+    short_w = np.maximum(0.0, -fwb[-1]) + np.maximum(0.0, -fwe[-1])
+    final_field = fv[-1] * (1.0 - FEE * short_w)          # teams buy back their shorts too
+    out = {}
+    for name, make in policies.items():
+        book = run_policy(w, make(), (fv, fwb, fwe))
+        v = final_value(book, pb, pe)
+        out[name] = (1 + int(np.sum(final_field >= v)), v / 1_000_000.0 - 1.0, book.trades)
+    return out
+
+
+def run_league(times: np.ndarray, btc: np.ndarray, eth: np.ndarray, policies: dict, *, field_size: int,
+               mix=None, seed: int = 1, stride_h: int = ROUND_H, processes: int = 1,
+               progress: Callable[[int, int], None] | None = None, limit: int | None = None) -> dict[str, Result]:
+    """Every policy on the same historical windows against the same simulated fields.
+
+    policies: {name: factory()} where factory() returns a policy (callable (w, h, book), with
+    an optional prepare(window, field)). Ties are counted against us.
+    """
+    global _LEAGUE
+    wins = windows(times, btc, eth, stride_h)[:limit]
+    _LEAGUE = (wins, policies, field_size, mix, seed)
+    results = {name: Result(name) for name in policies}
+    rows = []
+    if processes > 1:
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(processes) as pool:
+            for i, row in enumerate(pool.imap(league_window, range(len(wins)))):
+                rows.append(row)
+                if progress:
+                    progress(i + 1, len(wins))
+    else:
+        for i in range(len(wins)):
+            rows.append(league_window(i))
+            if progress:
+                progress(i + 1, len(wins))
+    for w, row in zip(wins, rows):
+        for name, (rank, ret, trades) in row.items():
+            r = results[name]
+            r.ranks.append(rank)
+            r.returns.append(ret)
+            r.trend.append(w.start_score())
+            r.trades.append(trades)
+    return results
