@@ -182,8 +182,26 @@ def hours_left(round_name: str, now: datetime | None = None) -> float:
     return max(0.0, (end - now).total_seconds() / 3600.0)
 
 
-def to_competitors(field: Field, me_id: str | None, prices_now: dict[str, float]) -> list[Competitor]:
+def tie_winners(ranking: list[dict] | None, me_id: str | None) -> set[str]:
+    """Teams listed above us on the live leaderboard with exactly our value: they win ties."""
+    if not ranking or me_id is None:
+        return set()
+    ids = [str(e.get("id")) for e in ranking]
+    if me_id not in ids:
+        return set()
+    mine = ranking[ids.index(me_id)]
+    my_val = str(mine.get("latestBaseCurrencyBalance", mine.get("balance")))
+    out = set()
+    for e in ranking[: ids.index(me_id)]:
+        if str(e.get("latestBaseCurrencyBalance", e.get("balance"))) == my_val:
+            out.add(str(e.get("id")))
+    return out
+
+
+def to_competitors(field: Field, me_id: str | None, prices_now: dict[str, float],
+                   ranking: list[dict] | None = None) -> list[Competitor]:
     """Competitors with values rolled forward from the last snapshot to now."""
+    winners = tie_winners(ranking, me_id)
     exps = [e for e in field.exposures if e.team_id != me_id and np.isfinite(e.value)]
     known = [(e.w_btc, e.w_eth) for e in exps if np.isfinite(e.w_btc) and np.isfinite(e.w_eth)]
     fill = tuple(np.median(np.array(known), axis=0)) if known else (0.0, 0.0)
@@ -201,7 +219,8 @@ def to_competitors(field: Field, me_id: str | None, prices_now: dict[str, float]
         if e.moved:
             w_sd = max(w_sd, 0.2)
         out.append(Competitor(e.team_id, e.name, value_now, float(wb), float(we), float(idio),
-                              switch_rate_h=switch_rate(e.changes, e.hours_observed, e.static), w_sd=float(w_sd)))
+                              switch_rate_h=switch_rate(e.changes, e.hours_observed, e.static), w_sd=float(w_sd),
+                              wins_ties=e.team_id in winners))
     return out
 
 
@@ -253,7 +272,8 @@ class Advice:
 def advise(account: Account, field: Field, me_id: str | None, ctx: MarketContext, *, target_rank: int,
            horizon_h: float, allow_short: bool = False, view_btc: float | None = None,
            view_eth: float | None = None, use_signal: bool = True, use_events: bool = True,
-           n_sims: int = 20000, loan_nights: int | None = None, now: datetime | None = None) -> Advice:
+           n_sims: int = 20000, loan_nights: int | None = None, now: datetime | None = None,
+           ranking: list[dict] | None = None) -> Advice:
     now = now or datetime.now(timezone.utc)
     if loan_nights is None:
         loan_nights = midnights_between(now, horizon_h)
@@ -265,7 +285,7 @@ def advise(account: Account, field: Field, me_id: str | None, ctx: MarketContext
         views, source = {"BTC": 0.0, "ETH": 0.0}, "none"
     events = events_between(now, horizon_h) if use_events else []
     extra = extra_variance(now, horizon_h) if use_events else (0.0, 0.0)
-    competitors = to_competitors(field, me_id, account.prices)
+    competitors = to_competitors(field, me_id, account.prices, ranking)
     wb, we = account.weights
     current = Allocation("Hold (current)", round(wb, 4), round(we, 4))
     candidates = default_candidates(current, competitors, target_rank, allow_short=allow_short)

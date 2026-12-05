@@ -67,3 +67,17 @@ def test_candidate_menu_copies_teams_at_the_cutoff():
     assert not any(n.startswith("Short") for n in names)
     shorts = [a for a in default_candidates(CASH, comps, 3, allow_short=True) if a.name.startswith("Short")]
     assert len(shorts) == 4 and all(not a.is_long_only for a in shorts)   # BTC/ETH x 50%/100%
+
+
+def test_ties_at_one_million_follow_the_platform_order():
+    """Competition start: everyone, us included, idle at exactly $1M. 25 teams sort ahead of us."""
+    from tradem.tournament import switch_rate
+    idle = [Competitor(str(i), "idle", 1_000_000.0, 0.0, 0.0, switch_rate_h=switch_rate(0, 1, True), wins_ties=i < 25)
+            for i in range(35)]
+    cash = Allocation("Hold (current)", 0.0, 0.0)
+    out = evaluate(1_000_000.0, cash, [cash], idle, 20, 24, STATS, n_sims=2000, seed=1, exposure_sd=0.0)
+    assert out[0].p_target == 0.0                 # staying idle cannot get us into the top 20
+    for c in idle:
+        c.wins_ties = False
+    out = evaluate(1_000_000.0, cash, [cash], idle, 20, 24, STATS, n_sims=2000, seed=1, exposure_sd=0.0)
+    assert out[0].p_target == 1.0                 # the old, too friendly assumption

@@ -35,11 +35,15 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 3. **Start in cash and let the field show itself.** In the backtest, cash was the best simple
    policy (51.6% top-20) because the average team bleeds fees. The optimizer only moves when
    the edge is at least 5 points of probability.
-4. **Mind the $1M wall.** Idle teams sit at exactly $1,000,000. Every trade we make costs fees,
+4. **Know our place in the $1M tie.** At the start every team, us included, sits at exactly
+   $1,000,000, and the platform orders ties by something like registration time, not by name or
+   id. `python bot.py leaderboard` shows where we sit among them; the optimizer reads it too. If
+   20 or more tied teams sort ahead of us, never trading cannot get us into the top 20.
+5. **Mind the $1M wall.** Idle teams sit at exactly $1,000,000. Every trade we make costs fees,
    so after trading we start just below that wall. Trade when it changes our odds, not for fun.
-5. **High volatility makes the endgame bigger.** At 4% a day, teams spread apart fast, so being
+6. **High volatility makes the endgame bigger.** At 4% a day, teams spread apart fast, so being
    on the right side of the field in the last 24 hours matters more than ever.
-6. **Shorts are a finals option, not a sure thing.** In two finals backtests, allowing shorts
+7. **Shorts are a finals option, not a sure thing.** In two finals backtests, allowing shorts
    beat cash in downtrend rounds (43.1% vs 37.9%, then 35.6% vs 32.2%), but those subsets are
    small (+-6 points). The optimizer only picks a short when the numbers clearly favor it, and
    the bot closes it before midnight.

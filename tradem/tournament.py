@@ -45,6 +45,7 @@ class Competitor:
     idio_vol_h: float = 0.0
     switch_rate_h: float | None = None   # how often it changes position, per hour (None: default)
     w_sd: float = 0.0                    # how unsure we are about its current weights
+    wins_ties: bool = False              # ranked above us when our values are exactly equal
 
 
 @dataclass
@@ -169,14 +170,18 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
         we_s += rng.standard_normal((n_sims, n)) * (est_sd / np.sqrt(2))[None, :]
         growth = 1.0 + rb[:, None] * wb_s + re[:, None] * we_s + idio[None, :] * rng.standard_normal((n_sims, n))
         comp_final = v[None, :] * np.maximum(growth, 0.0)
+        wins = np.array([bool(c.wins_ties) for c in comps])
     else:
         comp_final = np.zeros((n_sims, 0))
+        wins = np.zeros(0, dtype=bool)
 
     outcomes: list[Outcome] = []
     for alloc in candidates:
         cost = switching_cost(my_value, current, alloc, loan_nights=loan_nights)
         mine = (my_value - cost) * (1.0 + alloc.w_btc * rb + alloc.w_eth * re)
-        rank = 1 + (comp_final > mine[:, None]).sum(axis=1)
+        # Exact ties only happen with idle teams while we are idle too (all at $1,000,000).
+        # The platform orders ties by something like registration time, not in our favor.
+        rank = 1 + (comp_final > mine[:, None]).sum(axis=1) + ((comp_final == mine[:, None]) & wins[None, :]).sum(axis=1)
         outcomes.append(Outcome(
             allocation=alloc,
             p_target=float(np.mean(rank <= target_rank)),

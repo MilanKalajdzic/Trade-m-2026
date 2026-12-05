@@ -305,7 +305,8 @@ def _advise_once(client, cb, ctx, args):
     horizon = args.hours_left if args.hours_left is not None else engine.hours_left(args.round)
     advice = engine.advise(acc, field, me, ctx, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
                            view_btc=args.view_btc, view_eth=args.view_eth, use_signal=not args.no_signal,
-                           use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights)
+                           use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights,
+                           ranking=ranking)
     return acc, advice, k, horizon, rank, len(ranking)
 
 

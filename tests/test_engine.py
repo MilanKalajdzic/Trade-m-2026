@@ -119,3 +119,13 @@ def test_competitor_values_roll_forward_to_now():
     assert comps["btc"].value == pytest.approx(1_020_000)
     # No estimate yet: assume the typical exposure of the field (here the median of us-excluded teams).
     assert (comps["new"].w_btc, comps["new"].w_eth) == (1.0, 0.0)
+
+
+def test_tie_winners_are_teams_above_us_with_the_same_value():
+    ranking = [{"id": "a", "latestBaseCurrencyBalance": "1000500"},
+               {"id": "b", "latestBaseCurrencyBalance": "1000000"},
+               {"id": "c", "latestBaseCurrencyBalance": "1000000"},
+               {"id": "us", "latestBaseCurrencyBalance": "1000000"},
+               {"id": "d", "latestBaseCurrencyBalance": "1000000"}]
+    assert engine.tie_winners(ranking, "us") == {"b", "c"}
+    assert engine.tie_winners(ranking, "nobody") == set()
