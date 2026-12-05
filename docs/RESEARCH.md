@@ -288,10 +288,18 @@ Elimination, chance of the top 20 of 60:
 
 Finals (top 3 of 20):
 
-| Finals, top 3 of 20 (chance of top 3 / of 1st) | Idle | Default | Competitive | Shorting |
-|---|---|---|---|---|
-| Short chase +4% (old default) | 29.5% / 25.6% | 27.7% / 23.9% | 28.1% / 23.9% | (running) |
-| Long chase +4% | 37.9% / 19.3% | 23.9% / 13.7% | 23.9% / 13.3% | (running) |
-| Short chase +0.25% | 49.1% / 27.7% | 37.9% / 22.5% | 37.5% / 21.8% | (running) |
-| **Bellman, goal top 3** | **57.9%** / 28.8% | **48.4%** / 27.7% | **45.6%** / 24.2% | (running) |
-| **Bellman, goal 1st** | 45.3% / **35.8%** | 39.3% / **32.6%** | 36.5% / **31.6%** | (running) |
+| Finals, top 3 of 20 (chance of top 3 / of 1st) | Idle | Default | Competitive | Shorting | Average |
+|---|---|---|---|---|---|
+| Short chase +4% (old default) | 29.5% / 25.6% | 27.7% / 23.9% | 28.1% / 23.9% | 20.0% / 11.9% | 26.3% / 21.3% |
+| Long chase +4% | 37.9% / 19.3% | 23.9% / 13.7% | 23.9% / 13.3% | 21.8% / 11.6% | 26.9% / 14.5% |
+| Short chase +0.25% | 49.1% / 27.7% | 37.9% / 22.5% | 37.5% / 21.8% | 25.3% / 5.3% | 37.5% / 19.3% |
+| **Bellman, goal top 3** | **57.9%** / 28.8% | **48.4%** / 27.7% | **45.6%** / 24.2% | **42.8%** / 19.3% | **48.7%** / 25.0% |
+| **Bellman, goal 1st** | 45.3% / **35.8%** | 39.3% / **32.6%** | 36.5% / **31.6%** | 35.8% / **26.3%** | 39.2% / **31.6%** |
+
+Every percentage is +-3 points (one standard error over 285 rounds); the differences between the
+controller and the best chase (10 to 17 points in the elimination, 8 to 17 points of top-3 chance
+in the finals) are well beyond that, in every field. The controller trades more (about 4 times a
+round instead of 2), which its plan already pays for. The finals shorting-field run used t(3)
+tails, the others t(4); a rerun with the final settings follows. Caveat: the fields are our
+assumptions, and the controller's edge comes from reading the field, so it depends on the
+leaderboard history being recorded (keep `watch` or `record` running).
