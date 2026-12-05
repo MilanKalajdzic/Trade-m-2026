@@ -1,0 +1,34 @@
+import pytest
+
+import bot
+
+
+@pytest.fixture(autouse=True)
+def no_round_env(monkeypatch):
+    monkeypatch.delenv("TRADEM_ROUND", raising=False)
+
+
+@pytest.mark.parametrize("argv,expected", [
+    (["backtest"], "elimination"),
+    (["backtest", "--round", "final"], "final"),
+    (["--round", "final", "backtest"], "final"),
+    (["--round", "final", "advise", "--round", "elimination"], "elimination"),
+    (["watch", "--round", "final", "--auto"], "final"),
+    (["signal", "--round", "final"], "final"),
+])
+def test_round_works_before_or_after_the_command(argv, expected):
+    assert bot.build_parser().parse_args(argv).round == expected
+
+
+@pytest.mark.parametrize("argv", [
+    ["demo"], ["signal"], ["backtest"], ["discover"], ["status"], ["field"], ["advise"],
+    ["rebalance", "--eth", "1"], ["short", "--coin", "ETH", "--weight", "0.5"], ["cover"], ["watch"],
+])
+def test_every_command_parses(argv):
+    args = bot.build_parser().parse_args(argv)
+    assert callable(args.fn) and args.round == "elimination"
+
+
+def test_bad_round_is_rejected():
+    with pytest.raises(SystemExit):
+        bot.build_parser().parse_args(["backtest", "--round", "semifinal"])

@@ -134,10 +134,10 @@ def cmd_signal(args) -> None:
         vend = ctx.views(left)[coin] if left > 0 else None
         print(f"{coin}  ${price:,.2f}")
         print(f"   trend score {ctx.scores[coin]:+.2f} ({v24.describe().split('(')[1].split(')')[0]}), "
-              f"volatility {ctx.vols[coin] * np.sqrt(24):.2%} per day")
+              f"volatility {ctx.vols[coin] * np.sqrt(24):.2%} per day (1-week average)")
         print(f"   expected move: {v24.expected_return:+.2%} over 24h"
               + (f", {vend.expected_return:+.2%} to the end of the {args.round} round ({left:.0f}h)" if vend else ""))
-    print(f"\n{ctx.stats.describe()} (last 7 days)")
+    print(f"\nLast few days (what the optimizer uses): {ctx.stats.describe()}")
     print("\nHow to read this: uptrends have tended to continue; downtrends have not, reliably")
     print("(they bounced in 2023-24 and kept falling in 2025-26). The expected moves are small on")
     print("purpose. Volatility matters more: it sets how far teams can spread apart.")
@@ -438,12 +438,18 @@ def cmd_watch(args) -> None:
 
 
 # ------------------------------------------------------------------------ main
-def main(argv=None) -> None:
-    engine.load_env()
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "WARNING"))
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--round", choices=sorted(ROUNDS), default=os.environ.get("TRADEM_ROUND", "elimination"))
+    p.add_argument("--round", choices=sorted(ROUNDS), default=os.environ.get("TRADEM_ROUND", "elimination"),
+                   help="elimination (target top 20, default) or final (target top 3)")
+    # --round also works after the command name (python bot.py backtest --round final).
+    round_opt = argparse.ArgumentParser(add_help=False)
+    round_opt.add_argument("--round", choices=sorted(ROUNDS), default=argparse.SUPPRESS,
+                           help="elimination (target top 20) or final (target top 3)")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, **kwargs) -> argparse.ArgumentParser:
+        return sub.add_parser(name, parents=[round_opt], **kwargs)
 
     def advice_args(sp):
         sp.add_argument("--hours", type=float, default=6.0, help="leaderboard history for exposures (default 6)")
@@ -464,38 +470,38 @@ def main(argv=None) -> None:
         sp.add_argument("--slippage", type=float, default=0.005, help="max price move accepted (default 0.5%%)")
         sp.add_argument("--max-trades", type=int, default=12, help="daily live trade budget")
 
-    d = sub.add_parser("demo", help="field + advice on a fake leaderboard (no login)")
+    d = add("demo", help="field + advice on a fake leaderboard (no login)")
     advice_args(d)
     d.add_argument("--teams", type=int, default=30, help="number of fake teams (default 30)")
     d.set_defaults(fn=cmd_demo)
 
-    sub.add_parser("signal", help="trend, volatility and events (no login)").set_defaults(fn=cmd_signal)
+    add("signal", help="trend, volatility and events (no login)").set_defaults(fn=cmd_signal)
 
-    b = sub.add_parser("backtest", help="replay historical rounds against a simulated field (no login)")
+    b = add("backtest", help="replay historical rounds against a simulated field (no login)")
     b.add_argument("--days", type=int, default=1460, help="history to use (default 1460 = 4 years)")
     b.add_argument("--stride", type=int, default=120, help="hours between round starts (default 120)")
     b.add_argument("--sims", type=int, default=1000, help="simulations per decision (default 1000)")
     b.add_argument("--every", type=int, default=4, help="hours between optimizer decisions (default 4)")
     b.set_defaults(fn=cmd_backtest)
 
-    sub.add_parser("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
-    sub.add_parser("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)
+    add("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
+    add("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)
 
-    f = sub.add_parser("field", help="estimated exposure of every team")
+    f = add("field", help="estimated exposure of every team")
     f.add_argument("--hours", type=float, default=6.0, help="leaderboard history to use (default 6)")
     f.set_defaults(fn=cmd_field)
 
-    a = sub.add_parser("advise", help="best position for the top K")
+    a = add("advise", help="best position for the top K")
     advice_args(a)
     a.set_defaults(fn=cmd_advise)
 
-    r = sub.add_parser("rebalance", help="move to target weights")
+    r = add("rebalance", help="move to target weights")
     r.add_argument("--btc", type=float, default=0.0, help="target BTC weight, 0 to 1")
     r.add_argument("--eth", type=float, default=0.0, help="target ETH weight, 0 to 1")
     trade_args(r)
     r.set_defaults(fn=cmd_rebalance)
 
-    s = sub.add_parser("short", help="borrow BTC or ETH and sell it")
+    s = add("short", help="borrow BTC or ETH and sell it")
     s.add_argument("--coin", choices=["BTC", "ETH"], required=True)
     size = s.add_mutually_exclusive_group(required=True)
     size.add_argument("--usd", type=float, help="size in USD")
@@ -503,11 +509,11 @@ def main(argv=None) -> None:
     trade_args(s)
     s.set_defaults(fn=cmd_short)
 
-    c = sub.add_parser("cover", help="buy back and repay the open short")
+    c = add("cover", help="buy back and repay the open short")
     trade_args(c)
     c.set_defaults(fn=cmd_cover)
 
-    w = sub.add_parser("watch", help="advise in a loop, optionally trade")
+    w = add("watch", help="advise in a loop, optionally trade")
     advice_args(w)
     trade_args(w)
     w.add_argument("--interval", type=int, default=600, help="seconds between runs (default 600)")
@@ -518,7 +524,13 @@ def main(argv=None) -> None:
     w.add_argument("--cooldown", type=float, default=60, help="minutes between trades (default 60)")
     w.set_defaults(fn=cmd_watch)
 
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv=None) -> None:
+    engine.load_env()
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "WARNING"))
+    args = build_parser().parse_args(argv)
     try:
         args.fn(args)
     except KeyboardInterrupt:
