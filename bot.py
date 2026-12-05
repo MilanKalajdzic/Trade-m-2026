@@ -344,6 +344,29 @@ def cmd_pricecheck(args) -> None:
         print(f"\nAll samples saved to {os.path.join(LOG_DIR, 'price_check.csv')}.")
 
 
+def cmd_loans(args) -> None:
+    """Every loan of our account: borrowed, repaid, times, and the balances its transactions left."""
+    client = engine.make_client()
+    acc = engine.load_account(client)
+    raw = client.loans(acc.account_id)
+    items = raw.get("data", raw) if isinstance(raw, dict) else raw
+    items = items or []
+    print(f"{len(items)} loan(s) on account {acc.account_id}\n")
+    for x in items[-args.last:]:
+        print(f"loan {x.get('id')}  {str(x.get('currencyId')).upper()}  borrowed {x.get('amount')}  repaid {x.get('paidAmount')}")
+        print(f"   opened {x.get('createdAt')}  closed {x.get('closedAt')}")
+        for t in x.get("transactions") or []:
+            keep = {k: t.get(k) for k in ("createdAt", "amountFromSourceWallet", "amountToDestWallet",
+                                          "sourceWalletBalance", "destWalletBalance", "comment", "type")
+                    if t.get(k) is not None}
+            print(f"     tx {json.dumps(keep)}")
+        other = {k: v for k, v in x.items() if k not in ("id", "currencyId", "amount", "paidAmount", "createdAt",
+                                                         "closedAt", "transactions", "accountId", "updatedAt", "time")}
+        if other:
+            print(f"   other fields: {json.dumps(other, default=str)[:400]}")
+        print()
+
+
 def cmd_leaderboard(args) -> None:
     from tradem.checks import tie_order
 
@@ -764,6 +787,9 @@ def build_parser() -> argparse.ArgumentParser:
     t.set_defaults(fn=cmd_selftest)
 
     add("record", help="save the full leaderboard every 10 minutes (watch does this too)").set_defaults(fn=cmd_record)
+    ln = add("loans", help="every loan: borrowed, repaid, times, balances (to spot fees or interest)")
+    ln.add_argument("--last", type=int, default=5, help="how many recent loans to show (default 5)")
+    ln.set_defaults(fn=cmd_loans)
     lb = add("leaderboard", help="the leaderboard as the platform orders it, and how ties are ordered")
     lb.add_argument("--top", type=int, default=50, help="how many teams to show (default 50)")
     lb.set_defaults(fn=cmd_leaderboard)

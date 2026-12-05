@@ -21,7 +21,7 @@ def test_round_works_before_or_after_the_command(argv, expected):
 
 
 @pytest.mark.parametrize("argv", [
-    ["demo"], ["signal"], ["backtest"], ["selftest"], ["selftest", "--live", "--short"], ["pricecheck"], ["record"], ["leaderboard"], ["valuationcheck"], ["discover"], ["status"], ["field"], ["advise"],
+    ["demo"], ["signal"], ["backtest"], ["selftest"], ["selftest", "--live", "--short"], ["pricecheck"], ["record"], ["leaderboard"], ["valuationcheck"], ["loans"], ["discover"], ["status"], ["field"], ["advise"],
     ["rebalance", "--eth", "1"], ["short", "--coin", "ETH", "--weight", "0.5"], ["cover"], ["watch"],
     ["watch", "--strategy", "optimizer", "--auto"],
 ])
