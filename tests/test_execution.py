@@ -64,3 +64,14 @@ def test_split_amounts():
     parts = split_amounts("SELL", "ETH", 408.1632, 2450.0, 300_000)
     assert len(parts) == 4 and all(round(p, 4) == p for p in parts) and sum(parts) <= 408.1632
     assert split_amounts("BUY", "BTC", 50.0, 1.0, 100_000) == [50.0]
+
+
+def test_limit_is_built_from_the_safer_price():
+    from tradem.execution import conservative_price
+
+    class P:
+        def rate(self, coin):
+            return 45_242.0                       # platform spiked +1.2%
+    assert conservative_price(P(), "BTC", "SELL", lambda c: 44_720.0) == 44_720.0
+    assert conservative_price(P(), "BTC", "BUY", lambda c: 44_720.0) == 45_242.0
+    assert conservative_price(P(), "BTC", "SELL", None) == 45_242.0

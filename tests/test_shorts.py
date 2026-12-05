@@ -61,6 +61,9 @@ class FakeLoanClient:
         self.allowed = allowed
         self.calls = []
 
+    def rate(self, coin):
+        return {"BTC": 50_000.0, "ETH": 2_000.0}[coin.upper()]
+
     def loans(self, account_id):
         return {"data": self._loans}
 
@@ -155,3 +158,38 @@ def test_cover_waits_for_spikes_unless_forced(tmp_path, monkeypatch):
     assert client.calls == []
     assert ShortDesk(client, "ACC", WALLETS, live=True, guard=SpikeGuard(False)).close(prices, coins, force=True)
     assert client.calls[-1] == ("repay", "L1")
+
+
+class RejectingClient(FakeLoanClient):
+    """The platform rejects the sell's price limit (seen live: "Invalid exchange rate")."""
+    def __init__(self, rejections):
+        super().__init__()
+        self.rejections = rejections
+
+    def create_loan(self, account_id, amount, coin):
+        super().create_loan(account_id, amount, coin)
+        self._loans = [{"id": "L9", "amount": str(amount), "paidAmount": "0", "closedAt": None, "currencyId": coin.lower()}]
+        return {"ok": True}
+
+    def create_transaction(self, src, dst, amount, rate):
+        if self.rejections > 0:
+            self.rejections -= 1
+            raise RuntimeError('rejected (HTTP 400): {"code":"transaction/invalid/exchange_rate","message":"Invalid exchange rate"}')
+        return super().create_transaction(src, dst, amount, rate)
+
+
+def test_rejected_price_limit_is_retried(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tradem.execution.time.sleep", lambda s: None)
+    client = RejectingClient(rejections=1)
+    ShortDesk(client, "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
+    assert [c[0] for c in client.calls] == ["loan", "tx"]
+
+
+def test_a_short_that_cannot_be_sold_is_undone(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tradem.execution.time.sleep", lambda s: None)
+    client = RejectingClient(rejections=99)
+    with pytest.raises(RuntimeError, match="the loan was repaid"):
+        ShortDesk(client, "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
+    assert client.calls[-1] == ("repay", "L9")

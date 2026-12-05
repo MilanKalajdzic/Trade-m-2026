@@ -57,6 +57,9 @@ class SpyClient:
     def __init__(self):
         self.sent = []
 
+    def rate(self, coin):
+        return PRICES[coin]
+
     def create_transaction(self, src, dst, amount, rate):
         self.sent.append((src, dst, amount, rate))
         return {"transaction": {"state": "done"}}

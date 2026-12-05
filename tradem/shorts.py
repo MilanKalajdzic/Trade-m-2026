@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import CET, FEE, LOAN_FEE, MIN_TRADE_USD, STEP_DECIMALS, ceil_coin, floor_coin
+from .execution import send_with_rate_retry
 from .executor import Order, append_trade_log, min_rate
 
 
@@ -153,12 +154,22 @@ class ShortDesk:
             append_trade_log(self.log_path, "LIVE", "LOAN", coin, coins, coins * price, 0.0, "error", str(exc))
             raise
         append_trade_log(self.log_path, "LIVE", "LOAN", coin, coins, coins * price, 0.0, "ok", str(res))
+        reference = self.guard.reference if self.guard is not None else None
         try:
-            res = self.client.create_transaction(self.wallets[coin]["id"], self.wallets["USD"]["id"], coins, sell.min_rate)
+            res, _ = send_with_rate_retry(self.client, self.wallets[coin]["id"], self.wallets["USD"]["id"], coins,
+                                          "SELL", coin, reference=reference)
         except Exception as exc:
             append_trade_log(self.log_path, "LIVE", "SELL", coin, coins, sell.usd_notional, sell.min_rate, "error", str(exc))
-            raise RuntimeError(f"loan taken but the sell failed ({exc}). We hold the borrowed coins: "
-                               "retry the sell by hand or run cover.") from exc
+            # We still hold the borrowed coins: give them straight back, so no loan is left open.
+            try:
+                loan = active_loan(self.loans())
+                if loan is not None:
+                    self.client.pay_off_loan(self.account_id, loan.id)
+                    append_trade_log(self.log_path, "LIVE", "REPAY", coin, loan.remaining, 0.0, 0.0, "ok", "undo after failed sell")
+            except Exception as exc2:
+                raise RuntimeError(f"loan taken, the sell failed ({exc}) and repaying failed too ({exc2}): "
+                                   "repay the loan in the app now") from exc
+            raise RuntimeError(f"short not opened: the sell was rejected ({exc}); the loan was repaid") from exc
         append_trade_log(self.log_path, "LIVE", "SELL", coin, coins, sell.usd_notional, sell.min_rate, "ok", str(res))
         print("  [live] short is open.")
 
@@ -188,8 +199,9 @@ class ShortDesk:
             print("  Price still spiked, but buying back anyway: midnight interest would cost more.")
         if buy:
             try:
-                res = self.client.create_transaction(self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],
-                                                     buy.amount_from_source, buy.min_rate)
+                res, _ = send_with_rate_retry(self.client, self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],
+                                              buy.amount_from_source, "BUY", loan.coin,
+                                              reference=self.guard.reference if self.guard is not None else None)
             except Exception as exc:
                 append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, buy.amount_from_source, buy.usd_notional,
                                  buy.min_rate, "error", str(exc))

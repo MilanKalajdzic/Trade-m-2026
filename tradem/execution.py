@@ -18,7 +18,63 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .config import MIN_TRADE_USD, floor_coin
+from .config import FEE, MIN_TRADE_USD, floor_coin
+
+# Widening tolerances for the price limit when the platform answers "Invalid exchange rate".
+RATE_TOLERANCES = (0.005, 0.015, 0.03)
+
+
+def min_rate(side: str, price: float, fee: float = FEE, slippage: float = 0.005) -> float:
+    """Worst acceptable rate for the platform's exchangeRate field.
+
+    Buy: coins per USD after the fee, minus slippage. Sell: USD per coin after the fee,
+    minus slippage.
+    """
+    if price <= 0:
+        raise ValueError("price must be positive")
+    if side == "BUY":
+        return (1.0 / (price * (1.0 + fee))) * (1.0 - slippage)
+    if side == "SELL":
+        return price * (1.0 - fee) * (1.0 - slippage)
+    raise ValueError("side must be BUY or SELL")
+
+
+def conservative_price(client: Any, coin: str, side: str, reference: Callable[[str], float] | None = None) -> float:
+    """Price to build the limit from: the lower of platform and market for a sell, the higher for
+    a buy. A limit built from a spiked platform price can be impossible to fill (seen live: a sell
+    rejected with "Invalid exchange rate")."""
+    platform = float(client.rate(coin))
+    try:
+        market = float(reference(coin)) if reference else float("nan")
+    except Exception:
+        market = float("nan")
+    if not math.isfinite(market) or market <= 0:
+        return platform
+    return min(platform, market) if side == "SELL" else max(platform, market)
+
+
+def is_rate_rejection(exc: Exception) -> bool:
+    text = str(exc)
+    return "exchange_rate" in text or "Invalid exchange rate" in text
+
+
+def send_with_rate_retry(client: Any, source_id: str, dest_id: str, amount: float, side: str, coin: str, *,
+                         reference: Callable[[str], float] | None = None, fee: float = FEE,
+                         tolerances: tuple[float, ...] = RATE_TOLERANCES,
+                         sleep: Callable[[float], None] | None = None) -> tuple[Any, float]:
+    """Send a trade; if the platform rejects our price limit, retry with a fresh price and a wider
+    tolerance. Returns (answer, limit used). Other errors are raised at once (never retried)."""
+    last: Exception | None = None
+    for tol in tolerances:
+        rate = min_rate(side, conservative_price(client, coin, side, reference), fee, tol)
+        try:
+            return client.create_transaction(source_id, dest_id, amount, rate), rate
+        except Exception as exc:
+            if not is_rate_rejection(exc):
+                raise
+            last = exc
+            (sleep or time.sleep)(2.0)
+    raise last if last else RuntimeError("trade not sent")
 
 
 def tx_detail(resp: Any) -> dict:

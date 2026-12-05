@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .config import COINS, FEE, MIN_COIN, MIN_TRADE_USD, floor_coin
-from .execution import fill_cost, fill_price, split_amounts
+from .execution import fill_cost, fill_price, min_rate, send_with_rate_retry, split_amounts
 
 log = logging.getLogger(__name__)
 
@@ -65,22 +65,6 @@ class Order:
         if self.side == "BUY":
             return f"BUY  {self.coin}: spend ${self.amount_from_source:,.2f}"
         return f"SELL {self.coin}: {self.amount_from_source:.8f} {self.coin} (about ${self.usd_notional:,.2f})"
-
-
-def min_rate(side: str, price: float, fee: float = FEE, slippage: float = 0.005) -> float:
-    """Worst acceptable rate for the platform's exchangeRate field.
-
-    Buy: coins per USD after the fee, minus slippage. Sell: USD per coin after the fee,
-    minus slippage. If the platform's rate does not include the fee, this bound is just
-    0.25% looser, which is harmless.
-    """
-    if price <= 0:
-        raise ValueError("price must be positive")
-    if side == "BUY":
-        return (1.0 / (price * (1.0 + fee))) * (1.0 - slippage)
-    if side == "SELL":
-        return price * (1.0 - fee) * (1.0 - slippage)
-    raise ValueError("side must be BUY or SELL")
 
 
 def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: float, target_eth: float, *,
@@ -211,7 +195,9 @@ class Executor:
                     self._log(order, "LIVE", "skipped", f"platform price spiked{label}")
                     raise RuntimeError(f"{order.coin} platform price stayed away from the market; stopped{label}")
                 try:
-                    res = self.client.create_transaction(self.wallets[source]["id"], self.wallets[dest]["id"], chunk, order.min_rate)
+                    res, _ = send_with_rate_retry(self.client, self.wallets[source]["id"], self.wallets[dest]["id"],
+                                                  chunk, order.side, order.coin,
+                                                  reference=self.guard.reference if self.guard is not None else None)
                 except Exception as exc:
                     self._log(order, "LIVE", "error", str(exc))
                     log.error("trade failed, stopping the remaining orders: %s", exc)

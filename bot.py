@@ -557,6 +557,7 @@ def cmd_watch_lockin(args) -> None:
     alerter.send(f"Watch started: {direction} ETH until ${level:,.2f}, then cash ({mode}).")
     last_rank_check, rank_txt = 0.0, ""
     last_state, last_print = None, 0.0
+    pause_until = 0.0          # after a failed attempt, do not open new positions for a while
     started = time.time()
 
     def to_midnight() -> float:
@@ -589,6 +590,8 @@ def cmd_watch_lockin(args) -> None:
                 if (action, reason.split(":")[0]) != getattr(cmd_watch_lockin, "_last_alert", None):
                     alerter.send(f"Strategy says: {reason} (auto-trading is off).")
                     cmd_watch_lockin._last_alert = (action, reason.split(":")[0])
+            elif action in ("enter", "lock", "roll_close") and time.time() < pause_until and action == "enter":
+                print(f"  (waiting until {datetime.fromtimestamp(pause_until):%H:%M} after a failed attempt)")
             elif action in ("enter", "lock", "roll_close"):
                 done = _chase_execute(client, acc, action, direction, args, alerter, reason)
                 if done and action == "lock":
@@ -601,6 +604,8 @@ def cmd_watch_lockin(args) -> None:
             raise
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
+            print("  Pausing new positions for 5 minutes.")
+            pause_until = time.time() + 300
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
         _sleep_recording(interval, recorder)
 
