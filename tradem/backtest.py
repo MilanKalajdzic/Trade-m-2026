@@ -404,7 +404,7 @@ class BellmanPolicy:
 
     def __init__(self, target_rank: int, *, resolve_h: int = 24, n_sims: int = 6000, dx: float = 0.0015,
                  exposures=None, exposure_noise: float = 0.1, ties_against_us: bool = True,
-                 sticky: float | None = None, seed: int = 0, z: np.ndarray | None = None):
+                 sticky: float | None = None, seed: int = 0, z: np.ndarray | None = None, vol: str = "ewma"):
         from . import bellman
         self.k = target_rank
         self.resolve_h = resolve_h
@@ -416,6 +416,7 @@ class BellmanPolicy:
         self.sticky = bellman.STICKY if sticky is None else sticky
         self.seed = seed
         self.z = z
+        self.vol = vol          # "ewma" (48h half-life) or "har" (tradem.volatility forecast per hour)
 
     def prepare(self, w: Window, field) -> None:
         self.fv, self.fwb, self.fwe = field
@@ -438,11 +439,18 @@ class BellmanPolicy:
                                     w_sd=0.0 if static else self.noise, wins_ties=self.ties))
         stats = realized_stats(w.btc[i - 168:i + 1], w.eth[i - 168:i + 1])
         horizon = ROUND_H - h
+        sigma = stats.vol_eth_h
+        if self.vol == "har":
+            from .market import MarketStats
+            from .volatility import hourly_vol_path
+            sigma = hourly_vol_path(w.times[: i + 1], w.eth[: i + 1], "ETH", horizon)
+            sig_b = hourly_vol_path(w.times[: i + 1], w.btc[: i + 1], "BTC", horizon)
+            stats = MarketStats(float(np.sqrt(np.mean(sig_b ** 2))), float(np.sqrt(np.mean(sigma ** 2))), stats.corr)
         m, cut = bellman.cutoff_samples(comps, self.k, horizon, stats, n_sims=self.n_sims,
                                         seed=int(self.rng.integers(1 << 31)))
         rolls = [w.is_cet_midnight(h + s + 1) and h + s + 1 < ROUND_H for s in range(horizon)]
         current = bellman.nearest_position(book.weights(pb, pe)[1], self.exposures)
-        self.plan = bellman.solve(book.value(pb, pe), pe, horizon, stats.vol_eth_h, m, cut, current=current,
+        self.plan = bellman.solve(book.value(pb, pe), pe, horizon, sigma, m, cut, current=current,
                                   exposures=self.exposures, roll_after=rolls, dx=self.dx, sticky=self.sticky,
                                   z=self.z)
         self.solved_h = h

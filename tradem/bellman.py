@@ -41,8 +41,9 @@ STICKY = 0.001                              # switch only for at least +0.1 poin
 
 
 # ------------------------------------------------------------------ market kernel
-def t_samples(df: float = 4.0, n: int = 200_000, seed: int = 11) -> np.ndarray:
-    """Unit-variance Student t draws: the default shape of an hourly move (fat tails)."""
+def t_samples(df: float = 3.0, n: int = 200_000, seed: int = 11) -> np.ndarray:
+    """Unit-variance Student t draws: the shape of an hourly move. Hourly ETH and BTC moves,
+    standardized by the volatility forecast, fit a t with about 2.9 degrees of freedom."""
     z = np.random.default_rng(seed).standard_t(df, n)
     return z / math.sqrt(df / (df - 2.0))
 
@@ -241,9 +242,9 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
             row.append(math.log(growth) if growth > 1e-6 else -10.0)
         shifts.append(row)
     for k in range(hours - 1, -1, -1):
-        key = round(float(sig[k]), 9)
+        key = round(float(sig[k]) / dm, 3)            # the kernel depends on sigma / dm only
         if key not in kernels:
-            kernels[key] = kernel(sig[k], dm, k_max, z, drift_h).astype(np.float32)
+            kernels[key] = kernel(key * dm, dm, k_max, z, drift_h).astype(np.float32)
         p = kernels[key]
         nodes = np.nonzero(p > 1e-7)[0]
         W = np.empty_like(U)
@@ -307,8 +308,9 @@ def position_name(e: float) -> str:
     return NAMES.get(e, f"ETH {e:+.0%}")
 
 
-def step_inputs(now, hours: int, sigma_h: float, round_end, events=None) -> tuple[np.ndarray, np.ndarray]:
-    """Per-step ETH volatility (with scheduled events added) and which steps end with a nightly roll.
+def step_inputs(now, hours: int, sigma_h, round_end, events=None) -> tuple[np.ndarray, np.ndarray]:
+    """Per-step ETH volatility (one number, or a forecast per hour; scheduled events are added)
+    and which steps end with a nightly roll.
 
     A roll is a 00:00 Polish time inside the step, before the round's end. (On the last night
     the short is closed for good: the terminal cost covers that.)
@@ -319,7 +321,12 @@ def step_inputs(now, hours: int, sigma_h: float, round_end, events=None) -> tupl
     from .events import EVENTS
 
     events = EVENTS if events is None else events
-    var = np.full(hours, float(sigma_h) ** 2)
+    sig = np.asarray(sigma_h, dtype=float)
+    if sig.ndim == 0 or len(sig) == 0:
+        sig = np.full(hours, float(sig) if sig.ndim == 0 else 0.01)
+    elif len(sig) < hours:
+        sig = np.concatenate([sig, np.full(hours - len(sig), sig[-1])])
+    var = sig[:hours] ** 2
     rolls = np.zeros(hours, bool)
     for k in range(hours):
         t0, t1 = now + timedelta(hours=k), now + timedelta(hours=k + 1)

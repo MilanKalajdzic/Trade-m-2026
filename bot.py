@@ -776,8 +776,21 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     comps, me = _field_competitors(client, cb, acc, ranking)
     ctx = _context(cb)
     hours = max(1, _math.ceil((rnd["end"] - now).total_seconds() / 3600.0))
-    sig, rolls = bellman.step_inputs(now, hours, ctx.stats.vol_eth_h, rnd["end"])
-    m, cut = bellman.cutoff_samples(comps, k, hours, ctx.stats, n_sims=args.sims,
+    stats, sigma, vol_src = ctx.stats, ctx.stats.vol_eth_h, "EWMA"
+    try:                     # hour-by-hour forecast (HAR model and time-of-day profile)
+        from tradem.market import MarketStats
+        from tradem.volatility import complete_candles, hourly_vol_path
+        t, btc, eth = fetch_hourly(cb, 32, now)
+        tb, btc = complete_candles(t, btc, now.timestamp())
+        te, eth = complete_candles(t, eth, now.timestamp())
+        sigma = hourly_vol_path(te, eth, "ETH", hours)
+        sig_b = hourly_vol_path(tb, btc, "BTC", hours)
+        stats = MarketStats(float(np.sqrt(np.mean(sig_b ** 2))), float(np.sqrt(np.mean(sigma ** 2))), ctx.stats.corr)
+        vol_src = "HAR forecast"
+    except Exception as exc:
+        print(f"  (no volatility forecast, using the recent average: {exc})")
+    sig, rolls = bellman.step_inputs(now, hours, sigma, rnd["end"])
+    m, cut = bellman.cutoff_samples(comps, k, hours, stats, n_sims=args.sims,
                                     extra_var=extra_variance(now, hours))
     current = bellman.nearest_position(eth_exposure)
     t0 = time.time()
@@ -788,7 +801,7 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     menu = " | ".join(f"{bellman.position_name(e)} {c:.1%}" for e, c in zip(plan.exposures, chances))
     rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
     print(f"  Plan for the top {k}: {hours}h left, {len(comps)} other teams, ETH vol "
-          f"{ctx.stats.vol_eth_h * _math.sqrt(24):.1%}/day, solved in {time.time() - t0:.1f}s"
+          f"{stats.vol_eth_h * _math.sqrt(24):.1%}/day ({vol_src}), solved in {time.time() - t0:.1f}s"
           + (f", we are #{rank}" if rank else ""))
     print(f"  Chance of the top {k} if we switch now: {menu}  -> best: {bellman.position_name(plan.exposures[best])}")
     return plan, float(chances[best]), rank, len(ranking)
