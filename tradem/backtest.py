@@ -29,6 +29,13 @@ MENU = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (0.0, 1.0)]
 # A field like the practice leaderboard on Dec 5: most teams never trade.
 IDLE_FIELD_MIX = [("cash", 0.70), ("hodl_btc", 0.05), ("hodl_eth", 0.05), ("random_daily", 0.08),
                   ("trend", 0.04), ("dip_buyer", 0.05), ("gambler", 0.03)]
+# A field where most teams trade, some of them recklessly.
+COMPETITIVE_FIELD_MIX = [("cash", 0.10), ("hodl_btc", 0.10), ("hodl_eth", 0.10), ("hodl_mix", 0.05),
+                         ("random_daily", 0.20), ("trend", 0.20), ("dip_buyer", 0.10), ("gambler", 0.15)]
+# Competitive, with teams that short (loans exist and cost little in practice).
+SHORTING_FIELD_MIX = [("cash", 0.10), ("hodl_btc", 0.05), ("hodl_eth", 0.10), ("random_daily", 0.15),
+                      ("trend", 0.10), ("dip_buyer", 0.10), ("gambler", 0.10), ("short_eth", 0.10),
+                      ("trend_ls", 0.20)]
 FIELD_MIX = [("cash", 0.20), ("hodl_btc", 0.10), ("hodl_eth", 0.10), ("hodl_mix", 0.10),
              ("random_daily", 0.20), ("trend", 0.15), ("dip_buyer", 0.10), ("gambler", 0.05)]
 
@@ -124,7 +131,19 @@ def field_policy(kind: str, rng: np.random.Generator) -> Callable[[Window, int, 
             return (0.0, 0.0)
         return None
 
-    return {"trend": trend, "dip_buyer": dip_buyer}[kind]
+    if kind == "short_eth":
+        start = int(rng.integers(0, 6))
+        return lambda w, h, b: (0.0, -1.0) if h == start else None
+
+    def trend_ls(w: Window, h: int, b: Book):
+        """Long when the 3-day trend is up, short when it is down (rolls its loan daily)."""
+        if h % 6 != offset_h % 6:
+            return None
+        i = w.offset + h
+        me = np.log(w.eth[i] / w.eth[i - 72])
+        return (0.0, 1.0) if me > 0 else (0.0, -1.0)
+
+    return {"trend": trend, "dip_buyer": dip_buyer, "trend_ls": trend_ls}[kind]
 
 
 def make_field(n: int, rng: np.random.Generator, mix=None) -> list[tuple[str, Callable]]:
@@ -226,6 +245,34 @@ def lockin_policy(buffer: float = 0.0005, risk: tuple[float, float] = (0.0, 1.0)
     def policy(w: Window, h: int, b: Book):
         pb, pe = w.price(h)
         target, _ = lockin_target(b.value(pb, pe), b.weights(pb, pe), buffer=buffer, risk=risk)
+        return target
+    return policy
+
+
+def aggressive_policy(lock_gain: float, multiplier: float, **kw):
+    """The live chase-then-protect rule (tradem.lockin.aggressive_target), checked every hour."""
+    from .lockin import aggressive_target
+
+    def policy(w: Window, h: int, b: Book):
+        pb, pe = w.price(h)
+        target, _ = aggressive_target(b.value(pb, pe), b.weights(pb, pe), lock_gain=lock_gain,
+                                      multiplier=multiplier, **kw)
+        return target
+    return policy
+
+
+def trend_lockin_policy(lock_gain: float, multiplier: float = 0.0, **kw):
+    """Chase-then-protect in the direction of the 30-day trend at the round start
+    (short ETH in a downtrend, long in an uptrend)."""
+    from .lockin import aggressive_target
+    state: dict = {}
+
+    def policy(w: Window, h: int, b: Book):
+        if "risk" not in state:
+            state["risk"] = (0.0, 1.0) if trend_score(w.eth[: w.offset + 1]) >= 0 else (0.0, -1.0)
+        pb, pe = w.price(h)
+        target, _ = aggressive_target(b.value(pb, pe), b.weights(pb, pe), lock_gain=lock_gain,
+                                      multiplier=multiplier, risk=state["risk"], **kw)
         return target
     return policy
 

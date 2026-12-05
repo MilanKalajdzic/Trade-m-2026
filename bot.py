@@ -520,69 +520,111 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
 
 
 def _rule_value(acc, cb, max_dev: float) -> float:
-    """Our value for the lock-in decision, with each coin priced at most 0.3% above Coinbase,
-    so a short platform price spike cannot trigger a sale that lands below $1M."""
+    """Our value for the chase/lock decision, priced conservatively against Coinbase so a short
+    platform price spike cannot trigger a lock that lands below $1M: coins we own count at most
+    0.3% above Coinbase, coins we owe (a short) at the higher of the two prices."""
     value = acc.holdings.usd
     for coin in ("BTC", "ETH"):
         price = acc.prices[coin]
+        net = acc.holdings.net(coin)
         try:
-            price = min(price, cb.spot(coin) * (1.0 + max_dev))
+            market = cb.spot(coin)
+            price = min(price, market * (1.0 + max_dev)) if net > 0 else max(price, market)
         except Exception:
             pass
-        value += acc.holdings.net(coin) * price
+        value += net * price
     return value
 
 
 def cmd_watch_lockin(args) -> None:
+    from tradem import chase
     from tradem.history import RankingRecorder
-    from tradem.lockin import lock_level, lockin_target
 
     client = engine.make_client()
     cb = Coinbase(timeout=5)
     alerter = Alerter()
     recorder = RankingRecorder(client)
     interval = args.interval or 60
+    rnd = ROUNDS[args.round]
+    lock_gain = args.target if args.target is not None else rnd["lock_gain"]
+    direction = args.direction
+    state_path = os.path.join(LOG_DIR, "chase_state.json")
+    state = chase.load_state(state_path, args.round, rnd["end"])
+    level = chase.lock_value(lock_gain)
     mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
-    print(f"Lock-in strategy, checking every {interval}s ({mode}). Lock level ${lock_level():,.2f}. Ctrl+C to stop.\n")
-    alerter.send(f"Watch started: lock-in strategy ({mode}), lock level ${lock_level():,.2f}.")
-    last_reason, last_rank_check, rank_txt = None, 0.0, ""
-    last_state, last_print = None, 0.0     # print on changes, otherwise every 10 minutes
+    print(f"Chase-and-lock: {direction} ETH until ${level:,.2f} (+{lock_gain:.2%}), then cash. "
+          f"Round: {args.round}. Every {interval}s ({mode}). State: {state.mode}. Ctrl+C to stop.\n")
+    alerter.send(f"Watch started: {direction} ETH until ${level:,.2f}, then cash ({mode}).")
+    last_rank_check, rank_txt = 0.0, ""
+    last_state, last_print = None, 0.0
     while True:
         try:
             acc = engine.load_account(client)
-            if acc.holdings.has_debt:
-                print("!! A short is open. The lock-in strategy does not use shorts: run python bot.py cover --live")
-                alerter.send("A short is open while the lock-in strategy runs: cover it.", key="short", cooldown_s=1800)
             value = _rule_value(acc, cb, args.max_dev)
-            target, reason = lockin_target(value, acc.weights)
+            eth_exposure = acc.holdings.net("ETH") * acc.prices["ETH"] / acc.value if acc.value > 0 else 0.0
+            action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
+                                          minutes_to_midnight=minutes_to_midnight())
             if time.time() - last_rank_check > 600:
                 ranking = client.ranking()
                 me = engine.find_me(ranking, acc.account_id)
                 rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
                 rank_txt = f"  rank {rank}/{len(ranking)}" if rank else ""
                 last_rank_check = time.time()
-            state = (target is not None, reason.split(" ")[0], rank_txt)
-            if state != last_state or time.time() - last_print >= 600:
-                print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  BTC {acc.weights[0]:.0%} ETH {acc.weights[1]:.0%}"
-                      f"{rank_txt}  {reason}")
-                last_state, last_print = state, time.time()
-            if target is not None:
-                if not args.auto:
-                    if reason != last_reason:
-                        alerter.send(f"Lock-in rule says: {reason} (auto-trading is off).")
-                else:
-                    orders = plan_rebalance(acc.holdings, acc.prices, target[0], target[1], band=0.0,
-                                            slippage=args.slippage)
-                    if orders:
-                        _executor(client, acc, args, alerter).execute(orders)
-                        alerter.send(("" if args.live else "[dry run] ") + reason)
-            last_reason = reason
+            shown = (action, state.mode, rank_txt)
+            if shown != last_state or time.time() - last_print >= 600:
+                print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  {reason}")
+                last_state, last_print = shown, time.time()
+            if action in ("enter", "lock", "roll_close") and not args.auto:
+                if (action, reason.split(":")[0]) != getattr(cmd_watch_lockin, "_last_alert", None):
+                    alerter.send(f"Strategy says: {reason} (auto-trading is off).")
+                    cmd_watch_lockin._last_alert = (action, reason.split(":")[0])
+            elif action in ("enter", "lock", "roll_close"):
+                done = _chase_execute(client, acc, action, direction, args, alerter, reason)
+                if done and action == "lock":
+                    state.mode, state.locked_value = "locked", engine.load_account(client).value
+                    state.locked_at = _now().isoformat()
+                    if args.live:
+                        chase.save_state(state_path, state)
+                    alerter.send(("" if args.live else "[dry run] ") + f"Locked in at ${state.locked_value:,.2f}.")
         except KeyboardInterrupt:
             raise
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
         _sleep_recording(interval, recorder)
+
+
+def _chase_execute(client, acc, action: str, direction: str, args, alerter, reason: str) -> bool:
+    """Carry out enter / lock / roll_close. Returns True when the account ended where it should."""
+    mode = "" if args.live else "[dry run] "
+    if acc.holdings.has_debt:                         # a short is open: close it first
+        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth},
+                                       slippage=args.slippage, force=action == "roll_close")
+        alerter.send(mode + reason)
+        if action != "enter":
+            return True
+        acc = engine.load_account(client)
+    crypto_usd = acc.holdings.btc * acc.prices["BTC"] + acc.holdings.eth * acc.prices["ETH"]
+    if action in ("lock", "roll_close"):
+        if crypto_usd >= MIN_TRADE_USD:
+            _executor(client, acc, args, alerter).execute(
+                plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0, slippage=args.slippage))
+            alerter.send(mode + reason)
+        return True
+    if direction == "long":
+        orders = plan_rebalance(acc.holdings, acc.prices, 0.0, 1.0, band=0.0, slippage=args.slippage)
+        if orders:
+            _executor(client, acc, args, alerter).execute(orders)
+            alerter.send(mode + reason)
+        return True
+    if crypto_usd >= MIN_TRADE_USD:                   # short: start from cash
+        _executor(client, acc, args, alerter).execute(
+            plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0, slippage=args.slippage))
+        acc = engine.load_account(client)
+    _desk(client, acc, args).open("ETH", args.short_size * acc.value, acc.prices["ETH"], acc.holdings.usd,
+                                  slippage=args.slippage)
+    alerter.send(mode + reason)
+    return True
 
 
 def cmd_watch(args) -> None:
@@ -749,8 +791,13 @@ def build_parser() -> argparse.ArgumentParser:
     advice_args(w)
     trade_args(w)
     w.add_argument("--strategy", choices=["lockin", "optimizer"], default="lockin",
-                   help="lockin (default): hold ETH until $1M plus selling cost, then cash. "
+                   help="lockin (default): chase with ETH until the target, then cash. "
                         "optimizer: follow the Monte Carlo optimizer")
+    w.add_argument("--direction", choices=["long", "short"], default=os.environ.get("TRADEM_DIRECTION", "long"),
+                   help="chase long ETH or short ETH (loan, rolled every midnight). Default long, or TRADEM_DIRECTION")
+    w.add_argument("--target", type=float, default=None,
+                   help="lock-in gain, e.g. 0.05 for +5%% (default: 0.0025 elimination, 0.05 final)")
+    w.add_argument("--short-size", type=float, default=0.97, help="short size as a share of the portfolio (default 0.97)")
     w.add_argument("--interval", type=int, default=None, help="seconds between runs (lockin 60, optimizer 600)")
     w.add_argument("--auto", action="store_true", help="trade (with --live for real)")
     w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")

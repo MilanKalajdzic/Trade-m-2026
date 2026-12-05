@@ -69,10 +69,12 @@ ROUNDS = {
         "start": datetime(2026, 12, 7, 0, 0, tzinfo=CET),
         "end": datetime(2026, 12, 11, 23, 59, 59, tzinfo=CET),
         "target_rank": 20,   # top 20 go to the finals
+        "lock_gain": 0.0025, # lock in just above $1M: best chance of the top 20 in the backtests
     },
     "final": {
         "start": datetime(2026, 12, 14, 0, 0, tzinfo=CET),
         "end": datetime(2026, 12, 18, 23, 59, 59, tzinfo=CET),
         "target_rank": 3,    # top 3 win
+        "lock_gain": 0.05,   # aim higher: +5% gave the best chance of 1st place in the backtests
     },
 }

@@ -76,7 +76,7 @@ With your login:
 | `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
 | `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs the **lock-in strategy** every minute (hold ETH until $1M plus selling cost, then cash), records the full leaderboard, sends Discord alerts. `--strategy optimizer` follows the Monte Carlo optimizer instead. |
+| `python bot.py watch` | Runs the **chase-and-lock strategy** every minute: hold ETH (long, or short with `--direction short`) until the target (+0.25% elimination, +5% with `--round final`, or `--target 0.03`), then cash. Records the full leaderboard, sends Discord alerts. `--strategy optimizer` follows the Monte Carlo optimizer instead. |
 | `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
 | `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
 | `python bot.py watch --auto --live` | Also trades. |

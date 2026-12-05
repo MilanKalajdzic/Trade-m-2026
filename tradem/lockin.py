@@ -41,3 +41,33 @@ def lockin_target(my_value: float, current: tuple[float, float], *, start_value:
     if my_value >= level:
         return (0.0, 0.0), f"value ${my_value:,.2f} reached the lock level ${level:,.2f}: sell everything"
     return None, f"holding until ${level:,.2f} (now ${my_value:,.2f}, {my_value / level - 1:+.2%})"
+
+
+def aggressive_target(my_value: float, current: tuple[float, float], *, lock_gain: float = 0.0025,
+                      multiplier: float = 0.0, floor_gain: float = 0.0005, start_value: float = START_VALUE,
+                      cap: float = 1.0, band: float = 0.05,
+                      risk: tuple[float, float] = (0.0, 1.0)) -> tuple[tuple[float, float] | None, str]:
+    """Chase, then protect (CPPI). Stateless, like lockin_target.
+
+    Chase: below the target start_value * (1 + lock_gain), hold the risk asset fully.
+    Protect: once the target is reached, hold multiplier * (value - floor) of the risk asset,
+    capped at `cap` of the portfolio, where floor = start_value * (1 + floor_gain) sits just above
+    the idle teams' $1M wall. If the market falls, exposure shrinks before we reach the floor; if it
+    rises, exposure grows. multiplier 0 is the plain lock-in (all cash once the target is reached).
+    """
+    level = start_value * (1.0 + lock_gain)
+    floor = start_value * (1.0 + floor_gain)
+    exposure = abs(current[0]) + abs(current[1])
+    protect = my_value >= level or (exposure < 0.9 and my_value > start_value)
+    if not protect:
+        if exposure >= 0.98:
+            return None, f"chasing: holding until ${level:,.2f} (now ${my_value:,.2f}, {my_value / level - 1:+.2%})"
+        return risk, f"chasing: below ${level:,.2f}, buy the risk asset"
+    target = min(cap, max(0.0, multiplier * (my_value - floor) / my_value)) if my_value > 0 else 0.0
+    weights = (risk[0] * target, risk[1] * target)
+    label = f"protecting ${floor:,.0f}: target {target:.0%} in the risk asset (now {exposure:.0%})"
+    if target == 0.0 and exposure > 0.02:
+        return weights, label + ": sell everything"
+    if abs(target - exposure) >= band or (target >= cap and exposure < cap - 0.02):
+        return weights, label + ": rebalance"
+    return None, label

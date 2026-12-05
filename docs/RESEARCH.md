@@ -165,3 +165,38 @@ Backtest, 285 historical 5-day rounds, fee 0.2%, ties at $1M counted against us:
 - The optimizer, given lock-in plans and hourly decisions, came close but did not beat the plain
   rule. So `watch` uses the plain rule by default; the optimizer remains as an advisor and as
   `--strategy optimizer`.
+
+## 7. Aiming higher: targets, CPPI, and going short (Dec 5)
+
+Four simulated fields: mostly idle (70% idle), default (20% idle), competitive (10% idle, 15%
+gamblers) and shorting (competitive, plus 30% teams that short: 10% hold a short, 20% switch long
+and short with the 3-day trend). 285 rounds each, fee 0.2%, loan fee 0 (as measured), ties against us.
+
+- **Higher lock targets and CPPI** (keep m times the profit above a floor invested after locking
+  in): in the three fields without shorters, the lowest target (+0.25%) and no CPPI did best for
+  both the top 20 and the top 3, even for the chance of 1st place. CPPI (m = 5, 10, 20) never helped.
+- **With shorters in the field, low targets collapse** in the finals (1.1% chance of 1st at
+  +0.25%), because in falling markets shorters end far above $1M.
+- **Chasing short instead of long won everywhere.** Most teams are long, so the short is the
+  contrarian extreme: when the market drops we reach the target while the crowd loses.
+
+Finals, chance of 1st place (top 3 of 20):
+
+| Strategy | Idle | Default | Competitive | Shorting | Worst | Average |
+|---|---|---|---|---|---|---|
+| Long lock +0.25% | 22.8% | 17.5% | 16.8% | 1.1% | 1.1% | 14.6% |
+| Long lock +5% | 17.5% | 14.7% | 11.9% | 11.2% | 11.2% | 13.9% |
+| Short lock +2% | 42.5% | 37.5% | 36.5% | 9.8% | 9.8% | 31.6% |
+| **Short lock +5%** | 42.1% | 39.6% | 37.9% | 16.8% | **16.8%** | **34.1%** |
+
+Elimination, chance of top 20 (of 60):
+
+| Strategy | Idle | Default | Competitive | Shorting | Worst | Average |
+|---|---|---|---|---|---|---|
+| Long lock +0.25% | 89.5% | 46.3% | 44.9% | 49.5% | 44.9% | 57.5% |
+| **Short lock +0.25%** | 87.4% | 55.4% | 55.1% | 56.8% | **55.1%** | **63.7%** |
+| Short lock +1% | 74.4% | 56.1% | 55.4% | 59.3% | 55.4% | 61.3% |
+
+Caveats: the fields are our assumptions (if most real teams short, the contrarian side is long);
+shorts need loans to stay free (no loan fee seen in practice; the 10% midnight interest is avoided
+by closing before 00:00 and reopening after, which costs about 0.4% a night in trading fees).

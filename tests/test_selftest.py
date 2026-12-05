@@ -10,9 +10,10 @@ STEPS = {"BTC": 5, "ETH": 4}
 
 
 class FakePlatform:
-    def __init__(self, fee=0.0025, team_on_board=True, hidden_fee=0.0):
+    def __init__(self, fee=0.0025, team_on_board=True, hidden_fee=0.0, loan_fee=0.02):
         self.fee = fee
         self.hidden_fee = hidden_fee
+        self.loan_fee = loan_fee
         self.prices = {"BTC": 44_000.0, "ETH": 1_400.0}
         self.bal = {"USD": 1_000_000.0, "BTC": 0.0, "ETH": 0.0}
         self.ids = {"USD": "wu", "BTC": "wb", "ETH": "we"}
@@ -64,20 +65,24 @@ class FakePlatform:
         return {"data": self.loans_list}
 
     def allowed_loan_value(self, account_id, coin):
-        return {"data": {"allowedLoanValue": "500", "takenLoanValue": "0"}}
+        value = sum(b * (1.0 if c == "USD" else self.prices[c]) for c, b in self.bal.items())
+        return {"data": {"allowedLoanValue": str(value / self.prices[coin.upper()]), "takenLoanValue": "0"}}
 
     def create_loan(self, account_id, amount, coin):
-        self.bal["USD"] -= 0.02 * amount * self.prices[coin]
+        coin = coin.upper()
+        self.bal["USD"] -= self.loan_fee * amount * self.prices[coin]
         self.bal[coin] += amount
-        self.loans_list.append({"id": "L1", "amount": str(amount), "paidAmount": "0", "closedAt": None, "currencyId": coin})
+        self.loans_list.append({"id": f"L{len(self.loans_list) + 1}", "amount": str(amount), "paidAmount": "0",
+                                "closedAt": None, "currencyId": coin.lower()})
         return {"ok": True}
 
     def pay_off_loan(self, account_id, loan_id):
-        loan = self.loans_list[-1]
+        loan = next(x for x in self.loans_list if x["id"] == loan_id)
         need = float(loan["amount"])
-        if self.bal[loan["currencyId"]] < need:
+        coin = loan["currencyId"].upper()
+        if self.bal[coin] < need - 1e-9:
             raise RuntimeError("not enough coins")
-        self.bal[loan["currencyId"]] -= need
+        self.bal[coin] -= need
         loan["paidAmount"], loan["closedAt"] = loan["amount"], "now"
         return {"ok": True}
 

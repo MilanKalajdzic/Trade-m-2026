@@ -24,19 +24,27 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 - **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
   `python bot.py field` turns it into every team's BTC/ETH position.
 
-## The main strategy: lock in above $1,000,000
+## The main strategy: chase, then lock in
 
 `python bot.py watch --auto --live` runs it, checking every minute:
-1. At the start (cash at $1M), buy ETH.
-2. As soon as our value is $1M plus the cost of selling (about $1,002,500), sell everything.
-3. Stay in cash for the rest of the round. Never buy back in (unless we somehow sit below $1M in cash).
+1. **Chase:** hold a full ETH position until our value reaches the target.
+2. **Lock in:** then go to cash and stay there for the rest of the round.
 
-Why: many teams never trade and sit at exactly $1M, ties go by registration order, and the average
-active team loses money. Finishing a little above $1M is usually enough, and a price path touches
-"slightly above the start" far more often than it ends there. Backtest: top 20 in about 90% of
-rounds against a mostly idle field, top 3 in 47% of finals (details in RESEARCH.md section 6).
-Watch the field with `field` and `leaderboard`: if many active teams sit far above $1M late in a
-round, the cutoff is higher than $1M and we should think again (`advise` shows the numbers).
+| | Elimination (top 20) | Finals (top 3, aim for 1st) |
+|---|---|---|
+| Target | +0.25% (just above the $1M idle wall) | +5% (`--round final` sets it) |
+| Direction | short, once loan costs are confirmed | short, once loan costs are confirmed |
+
+**Why short:** most teams are long, so a short is the contrarian extreme. In every simulated field,
+short chasing beat long chasing (finals: 34% chance of 1st on average vs 14%; elimination: 64% chance
+of top 20 vs 58%). See RESEARCH.md section 7.
+
+**Before going short** (`--direction short`, or `TRADEM_DIRECTION=short` in `.env`): confirm that
+loans cost nothing up front and that the bot's midnight roll works (it closes the short at about
+23:40 and reopens it after 00:10 to avoid the 10% interest). Until then the default is long.
+
+**Watch the field:** if many teams sit far above the target late in a round, the cutoff is higher
+than we planned for (`leaderboard`, `field`, `advise`).
 
 ## The downtrend playbook (market on Dec 4: BTC -40% in 30 days, ETH -37%)
 
