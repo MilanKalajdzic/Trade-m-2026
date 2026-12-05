@@ -44,3 +44,10 @@ def test_roll_test_option():
     args = bot.build_parser().parse_args(["watch", "--direction", "short", "--roll-test"])
     assert args.roll_test == 22.0 and args.direction == "short"
     assert bot.build_parser().parse_args(["watch"]).roll_test is None
+
+
+def test_watch_defaults_to_short(monkeypatch):
+    monkeypatch.delenv("TRADEM_DIRECTION", raising=False)
+    assert bot.build_parser().parse_args(["watch"]).direction == "short"
+    monkeypatch.setenv("TRADEM_DIRECTION", "long")
+    assert bot.build_parser().parse_args(["watch"]).direction == "long"

@@ -32,17 +32,18 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 
 | | Elimination (top 20) | Finals (top 3, aim for 1st) |
 |---|---|---|
-| Target | +0.25% (just above the $1M idle wall) | +5% (`--round final` sets it) |
-| Direction | short, once loan costs are confirmed | short, once loan costs are confirmed |
+| Direction | **short** ETH (default) | **short** ETH (default) |
+| Target | **+0.25%** (just above the $1M idle wall) | **+4%** (`--round final` sets it) |
+| Backtest | top 20 in 63.6% of rounds (worst field 55.1%) | 1st in 34.2% (worst 15.8%), top 3 in 45% |
 
-**Why short:** most teams are long, so a short is the contrarian extreme. In every simulated field,
-short chasing beat long chasing (finals: 34% chance of 1st on average vs 14%; elimination: 64% chance
-of top 20 vs 58%). See RESEARCH.md section 7.
+**Why short:** most teams are long, so a short is the contrarian extreme: when the market drops we
+reach the target while the crowd loses. With the measured costs (0.2% per trade, 0.2% per loan, about
+0.6% per night for the midnight roll) short beat long in every simulated field (RESEARCH.md
+sections 7 to 9). `--direction long` (or `TRADEM_DIRECTION=long`) switches back.
 
-**Before going short** (`--direction short`, or `TRADEM_DIRECTION=short` in `.env`): loans cost
-about 0.2% (measured), and short still wins with that cost. Run `watch --direction short --roll-test`
-once to see the midnight roll (close about 20 minutes before 00:00, reopen 10 minutes after, so the 10%
-interest never applies) work end to end. Until then the default is long.
+**The midnight roll** was tested live: the short is closed about 20 minutes before 00:00 and reopened
+10 minutes after, so the 10% interest never applies. After a round ends the bot closes any short and
+opens nothing (the leaderboard does not subtract loans, so none may be open at the final valuation).
 
 **Watch the field:** if many teams sit far above the target late in a round, the cutoff is higher
 than we planned for (`leaderboard`, `field`, `advise`).

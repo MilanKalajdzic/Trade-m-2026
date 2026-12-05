@@ -223,3 +223,11 @@ platform bug: reported to the organizers, and not used. The bot decides on real 
 subtracted), closes shorts before every midnight (rounds end at 23:59:59, so no loan is open at the
 final valuation) and opens nothing after a round ends. Expect other teams' leaderboard values to be
 inflated while they have loans open.
+
+## 9. Final targets for the short chase (fees 0.2%, loan fee 0.2%, 285 rounds per field)
+
+Elimination, chance of top 20 (worst field / average over 4 fields): +0.25% 55.1% / 63.6%,
++0.5% 55.4% / 62.5%, +1% 54.0% / 59.8%, +1.5% 54.4% / 57.5%. Kept +0.25%.
+
+Finals, chance of 1st / top 3 (average over 4 fields): +3% 33.8% / 47%, **+4% 34.2% / 45%**,
++5% 31.9% / 41%, +6% 31.9% / 41%, +8% 30.9% / 41%. Worst field for 1st: +4% 15.8%. Chose +4%.

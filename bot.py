@@ -866,10 +866,10 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--strategy", choices=["lockin", "optimizer"], default="lockin",
                    help="lockin (default): chase with ETH until the target, then cash. "
                         "optimizer: follow the Monte Carlo optimizer")
-    w.add_argument("--direction", choices=["long", "short"], default=os.environ.get("TRADEM_DIRECTION", "long"),
-                   help="chase long ETH or short ETH (loan, rolled every midnight). Default long, or TRADEM_DIRECTION")
+    w.add_argument("--direction", choices=["long", "short"], default=os.environ.get("TRADEM_DIRECTION", "short"),
+                   help="chase short ETH (default: a loan, rolled every midnight) or long ETH. Or TRADEM_DIRECTION")
     w.add_argument("--target", type=float, default=None,
-                   help="lock-in gain, e.g. 0.05 for +5%% (default: 0.0025 elimination, 0.05 final)")
+                   help="lock-in gain, e.g. 0.04 for +4%% (default: 0.0025 elimination, 0.04 final)")
     w.add_argument("--short-size", type=float, default=0.97, help="short size as a share of the portfolio (default 0.97)")
     w.add_argument("--roll-test", type=float, nargs="?", const=22.0, default=None,
                    help="test the midnight roll now: act as if midnight is this many minutes away (default 22)")
