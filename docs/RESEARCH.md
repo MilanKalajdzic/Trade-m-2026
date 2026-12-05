@@ -231,3 +231,67 @@ Elimination, chance of top 20 (worst field / average over 4 fields): +0.25% 55.1
 
 Finals, chance of 1st / top 3 (average over 4 fields): +3% 33.8% / 47%, **+4% 34.2% / 45%**,
 +5% 31.9% / 41%, +6% 31.9% / 41%, +8% 30.9% / 41%. Worst field for 1st: +4% 15.8%. Chose +4%.
+
+## 10. Short-horizon edges and volatility forecasting (Dec 5)
+
+**No short-horizon edge survives.** 451 hypotheses at horizons of 10 minutes to 48 hours, on
+hourly data (Dec 2022 to Dec 2026) and a year of 5-minute candles: reversal or continuation after
+large moves, time of day, weekday, weekend, funding times, the ETH/BTC ratio as a pair trade,
+volatility regimes, breakouts, lead-lag. In-sample 15 had p < 0.05 (22.6 expected by chance);
+none survived Holm or Benjamini-Hochberg. The 3 rules that made money in-sample all lost out of
+sample (net t -1.5 to -0.6). Walk-forward selection lost money in every family except "buy BTC on
+a new 168h high, hold 48h" (t 1.20, the known multi-day trend, not significant). The only robust
+statistical effect (ETH/BTC 5-minute autocorrelation -0.04) is worth 1 to 2 bp per trade against
+40 to 60 bp of pair costs. So the controller plans with no view on direction.
+
+**Volatility is predictable, and it matters for the plan.**
+- **Time of day:** quiet 03:00 to 11:00 UTC, peak 13:00 to 16:00 UTC (1.4 to 1.8 times the
+  average); weekends about 0.7 times weekdays. The weekday shape is stable between the two halves
+  of the data (correlation 0.81 to 0.87).
+- **Forecast:** a log-HAR model (daily, weekly, monthly realized variance) with a leverage term,
+  fit for each day ahead on deseasonalized returns, beat every EWMA out of sample (QLIKE 8 to 18%
+  lower, better in 12 of 12 walk-forward folds). It is the only variant that stays calibrated
+  after sharp drops (realized/forecast variance 1.10 vs 1.5 to 2.0 for the others), which is the
+  market now. In `tradem/volatility.py`.
+- **Tails:** hourly moves standardized by the forecast have excess kurtosis about 18, a Student t
+  with about 2.9 degrees of freedom. Sums over 5 days are about 15% wider than independent hours
+  imply. The controller uses t(3) moves and inflates multi-day volatility by that much.
+- **Now (Dec 5, 17:00 UTC):** ETH volatility for the elimination round about 15% over the 5 days
+  (7.4% a day falling to 6.4%), BTC 13%. BTC/ETH hourly correlation 0.90 over the last 30 days.
+
+## 11. The Bellman controller vs chase-and-lock (Dec 5)
+
+`tradem/bellman.py` solves each round as a control problem by backward induction: state (hour,
+our value, ETH log move since the solve, position held), positions short 97% / half short / cash /
+half long / long ETH, costs (0.2% fee per traded weight, 0.2% loan fee on a new short, a nightly
+roll of a short at 0.6%, buying back a short at the end), hourly ETH moves with fat tails and no
+drift. The goal is P(our final value > the K-th best team's), where the K-th best team's value is
+simulated from the field's estimated positions and trading rates, conditional on the ETH move.
+Grid: 0.1% steps of value, half-sigma steps of the ETH move; a 120-hour plan solves in a few
+seconds. Checks: against an idle $1M wall it reproduces chase-and-lock by itself, and simulating
+its policy on random paths gives the win rate it predicted (93.5% vs 92.4%; 82.9% vs 84.2% against
+a long field).
+
+**Backtest:** 285 historical 5-day rounds, four simulated fields, ties against us, and this time
+every short (ours and the field's) pays its nightly roll, and shorts are bought back at the end.
+That costs the short chase much more than before (idle field 77.5% instead of 87.4%). The
+controller re-plans every 24 hours from the field it can see (estimated weights with 10% error).
+
+Elimination, chance of the top 20 of 60:
+
+| Strategy | Idle | Default | Competitive | Shorting | Worst | Average |
+|---|---|---|---|---|---|---|
+| Cash | 0.0% | 33.0% | 42.1% | 35.1% | 0.0% | 27.6% |
+| Short chase +0.25% | 77.5% | 50.9% | 50.2% | 54.7% | 50.2% | 58.3% |
+| Long chase +0.25% | 89.5% | 45.3% | 44.9% | 51.2% | 44.9% | 57.7% |
+| **Bellman** | **91.6%** | **62.5%** | **64.2%** | **64.6%** | **62.5%** | **70.7%** |
+
+Finals (top 3 of 20):
+
+| Finals, top 3 of 20 (chance of top 3 / of 1st) | Idle | Default | Competitive | Shorting |
+|---|---|---|---|---|
+| Short chase +4% (old default) | 29.5% / 25.6% | 27.7% / 23.9% | 28.1% / 23.9% | (running) |
+| Long chase +4% | 37.9% / 19.3% | 23.9% / 13.7% | 23.9% / 13.3% | (running) |
+| Short chase +0.25% | 49.1% / 27.7% | 37.9% / 22.5% | 37.5% / 21.8% | (running) |
+| **Bellman, goal top 3** | **57.9%** / 28.8% | **48.4%** / 27.7% | **45.6%** / 24.2% | (running) |
+| **Bellman, goal 1st** | 45.3% / **35.8%** | 39.3% / **32.6%** | 36.5% / **31.6%** | (running) |

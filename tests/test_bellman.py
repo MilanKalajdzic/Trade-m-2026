@@ -166,8 +166,37 @@ def test_watch_bellman_enters_then_locks_in_above_the_wall(monkeypatch, tmp_path
 def test_a_bot_left_running_moves_from_the_elimination_to_the_finals():
     from tradem.engine import active_round
     assert active_round("elimination", datetime(2026, 12, 10, 12, 0, tzinfo=CET)) == ("elimination", False)
+    # Practice before the round: free, except the last half hour before the accounts reset.
+    assert active_round("elimination", datetime(2026, 12, 6, 12, 0, tzinfo=CET)) == ("elimination", False)
+    assert active_round("elimination", datetime(2026, 12, 6, 23, 45, tzinfo=CET)) == ("elimination", True)
     # Just after the elimination ends: finals next, but quiet for an hour (its final valuation).
     assert active_round("elimination", datetime(2026, 12, 12, 0, 30, tzinfo=CET)) == ("final", True)
     assert active_round("elimination", datetime(2026, 12, 12, 2, 0, tzinfo=CET)) == ("final", False)
+    assert active_round("elimination", datetime(2026, 12, 13, 23, 40, tzinfo=CET)) == ("final", True)
     assert active_round("final", datetime(2026, 12, 19, 0, 30, tzinfo=CET)) == ("final", True)
     assert active_round("final", datetime(2026, 12, 20, 0, 0, tzinfo=CET)) == ("final", False)
+
+
+def test_bellman_execution_opens_and_rolls_a_short(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    p = FakePlatform(fee=0.001, loan_fee=0.002)
+    monkeypatch.setattr(bot, "_MARKET", None)
+    monkeypatch.setattr(bot, "_market_price", lambda coin: p.prices[coin])
+    monkeypatch.setattr(bot, "_guard", lambda client, args, max_wait_s=180.0: None)
+    args = bot.build_parser().parse_args(["watch", "--auto", "--live"])
+
+    class Quiet:
+        def send(self, *a, **k):
+            pass
+    acc = bot._account(p)
+    bot._bellman_execute(p, acc, B.LiveStep("switch", -0.97, 0.0, "cash -> short"), args, Quiet())
+    assert len([x for x in p.loans_list if not x["closedAt"]]) == 1 and p.bal["USD"] > 1_900_000
+    acc = bot._account(p)
+    bot._bellman_execute(p, acc, B.LiveStep("roll_close", 0.0, -0.97, "midnight"), args, Quiet())
+    assert not [x for x in p.loans_list if not x["closedAt"]]          # repaid before midnight
+    assert abs(bot._account(p).value - WALL) < 10_000
+    # Back to a long position straight from cash.
+    bot._bellman_execute(p, bot._account(p), B.LiveStep("switch", 0.5, 0.0, "cash -> half long"), args, Quiet())
+    acc = bot._account(p)
+    assert acc.holdings.eth * p.prices["ETH"] / acc.value == pytest.approx(0.5, abs=0.02)

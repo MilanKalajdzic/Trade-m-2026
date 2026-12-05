@@ -35,9 +35,11 @@ def test_bad_round_is_rejected():
         bot.build_parser().parse_args(["backtest", "--round", "semifinal"])
 
 
-def test_watch_defaults_to_the_lock_in_strategy():
+def test_watch_defaults_to_the_bellman_controller(monkeypatch):
+    monkeypatch.delenv("TRADEM_STRATEGY", raising=False)
     args = bot.build_parser().parse_args(["watch"])
-    assert args.strategy == "lockin" and args.interval is None
+    assert args.strategy == "bellman" and args.interval is None and args.goal_rank is None
+    assert bot.build_parser().parse_args(["watch", "--strategy", "lockin"]).strategy == "lockin"
 
 
 def test_roll_test_option():

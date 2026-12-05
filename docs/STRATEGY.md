@@ -19,34 +19,63 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
   price guard compares with Coinbase before every trade and waits until the price is normal.
   Spikes also hit the 10-minute valuations: a spike at a snapshot moves every long team's value.
 - **Loans let us short:** borrow BTC or ETH (up to about 100% of the portfolio), sell it, buy it
-  back later. The app shows a 2% fee, but none was charged in our live test; 10% interest at every
-  00:00 (Polish time) is still to be measured. One loan at a time.
+  back later. The app shows a 2% fee; we measured 0.2%, taken from USD when the loan opens. 10%
+  interest at every 00:00 (Polish time), which we never pay: shorts are rolled. One loan at a time.
+- **The leaderboard does not subtract open loans** (a platform bug, reported, not used). Teams
+  with an open short show their USD from the sale as value. The bot never has a loan open at a
+  valuation that can count.
 - **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
   `python bot.py field` turns it into every team's BTC/ETH position.
 
-## The main strategy: chase, then lock in
+## The main strategy: the Bellman controller
 
-`python bot.py watch --auto --live` runs it, checking every minute:
-1. **Chase:** hold a full ETH position until our value reaches the target.
-2. **Lock in:** then go to cash and stay there for the rest of the round.
+`python bot.py watch --auto --live` runs it (the auto-restart scripts do too). It answers one
+question, every minute: **which position gives the best chance of finishing in the top K?**
 
-| | Elimination (top 20) | Finals (top 3, aim for 1st) |
-|---|---|---|
-| Direction | **short** ETH (default) | **short** ETH (default) |
-| Target | **+0.25%** (just above the $1M idle wall) | **+4%** (`--round final` sets it) |
-| Backtest | top 20 in 63.6% of rounds (worst field 55.1%) | 1st in 34.2% (worst 15.8%), top 3 in 45% |
+It solves the round as a control problem by backward induction (a Bellman equation) over:
+- **state:** the hour, our value, how far ETH has moved, and the position we hold;
+- **positions:** short ETH (97%, with a loan), half short, cash, half long, long ETH;
+- **costs:** fees on every change, the loan fee on a new short, the nightly roll of a short
+  (closed before 00:00, reopened after), buying back a short at the end of the round;
+- **market:** hour-by-hour volatility from our forecast (HAR model, time-of-day profile, FOMC
+  and CPI), fat tails, no view on direction (nothing predicts it, RESEARCH.md section 10);
+- **the field:** every team's estimated position and how often it trades, from the leaderboard
+  history, simulated to the end of the round. That gives where the cutoff (the K-th best team)
+  lands for every possible ETH move. This is the part no simple rule has.
 
-**Why short:** most teams are long, so a short is the contrarian extreme: when the market drops we
-reach the target while the crowd loses. With the measured costs (0.2% per trade, 0.2% per loan, about
-0.6% per night for the midnight roll) short beat long in every simulated field (RESEARCH.md
-sections 7 to 9). `--direction long` (or `TRADEM_DIRECTION=long`) switches back.
+Every hour it re-plans and prints the chance of the top K for each position. It needs no state
+file: a restart picks up from the account as it is. What it does by itself:
+- **Behind an idle field** ($1M wall): get above the wall with the cheapest position, then cash
+  (the lock-in, but with the level set by the time left and the costs).
+- **Behind a long field:** go against the crowd (cash or short), and once ahead, copy the
+  cutoff team's exposure so the market cannot take the lead away.
+- **Ahead:** shrink risk to what protects the lead; **far behind late:** take the bold position.
 
-**The midnight roll** was tested live: the short is closed about 20 minutes before 00:00 and reopened
-10 minutes after, so the 10% interest never applies. After a round ends the bot closes any short and
-opens nothing (the leaderboard does not subtract loans, so none may be open at the final valuation).
+**Backtest (285 historical 5-day rounds, every short pays its nightly roll, ties against us):**
 
-**Watch the field:** if many teams sit far above the target late in a round, the cutoff is higher
-than we planned for (`leaderboard`, `field`, `advise`).
+| Elimination, chance of top 20 of 60 | Idle | Default | Competitive | Shorting | Worst | Average |
+|---|---|---|---|---|---|---|
+| Cash | 0.0% | 33.0% | 42.1% | 35.1% | 0.0% | 27.6% |
+| Short chase +0.25% (old default) | 77.5% | 50.9% | 50.2% | 54.7% | 50.2% | 58.3% |
+| Long chase +0.25% | 89.5% | 45.3% | 44.9% | 51.2% | 44.9% | 57.7% |
+| **Bellman** | **91.6%** | **62.5%** | **64.2%** | **64.6%** | **62.5%** | **70.7%** |
+
+| Finals, top 3 of 20 (chance of top 3 / of 1st) | Idle | Default | Competitive | Shorting |
+|---|---|---|---|---|
+| Short chase +4% (old default) | 29.5% / 25.6% | 27.7% / 23.9% | 28.1% / 23.9% | (running) |
+| Long chase +4% | 37.9% / 19.3% | 23.9% / 13.7% | 23.9% / 13.3% | (running) |
+| Short chase +0.25% | 49.1% / 27.7% | 37.9% / 22.5% | 37.5% / 21.8% | (running) |
+| **Bellman, goal top 3** | **57.9%** / 28.8% | **48.4%** / 27.7% | **45.6%** / 24.2% | (running) |
+| **Bellman, goal 1st** | 45.3% / **35.8%** | 39.3% / **32.6%** | 36.5% / **31.6%** | (running) |
+
+**Finals goal:** by default it plays for the top 3 (the prize places). `--goal-rank 1` plays for
+1st place only: a better chance of winning outright, a worse chance of the top 3.
+
+**Fallback:** `--strategy lockin` runs the old chase-and-lock (short ETH until +0.25% in the
+elimination, +4% in the finals, then cash).
+
+**Watch the field:** the controller is only as good as its picture of the other teams. Keep
+`watch` (or `record`) running from before the round starts so the leaderboard history is complete.
 
 ## The downtrend playbook (market on Dec 4: BTC -40% in 30 days, ETH -37%)
 
@@ -108,9 +137,10 @@ The optimizer adds this volatility automatically when an event falls before the 
 
 ## Rule 6: shorts only within a day
 
-- Break-even is a fall of about 2.5% (2% loan fee + two 0.25% trades).
-- **Never hold a loan over 00:00.** `watch` closes it 20 minutes before midnight. A short we
-  still want is reopened after midnight ("rolling", 2.5% instead of 10%).
+- Opening a short costs about 0.3% (0.2% loan fee + one trade); each night it is kept costs about
+  0.6% more (closed before 00:00, reopened after: two trades and a new loan fee).
+- **Never hold a loan over 00:00.** `watch` closes it 20 minutes before midnight (15 on a round's
+  last night). A short the plan still wants is reopened 10 minutes after midnight.
 - Test the loan flow with $20 first: `python bot.py short --coin ETH --usd 20 --live`,
   then `python bot.py cover --live`.
 
@@ -127,10 +157,10 @@ The optimizer adds this volatility automatically when an event falls before the 
 | When | What |
 |---|---|
 | Before Dec 6 | Register (deadline Dec 6). Run `demo`, `signal`, `backtest`. Set up the server and the Discord webhook. |
-| Dec 7, first hours | `discover`, a $10 test trade, a $20 test short. Stay in cash while the field shows itself. Start `watch`. |
-| Dec 7 to 10 | `watch --auto --live`. Check `field` twice a day. Extra attention around FOMC (Dec 9) and CPI (Dec 10). |
-| Dec 11 (last day) | Endgame: `advise` every hour. Cover if we are inside the top 20, attack if not. |
-| Dec 14 to 18 | Finals: `--round final --allow-short`. Pick a side early, cover late if leading. |
+| Now to Dec 6 | `watch --auto --live` running 24/7 with the auto-restart script (it plays practice, so we see it work). |
+| Dec 7 to 11 | Leave it running. Check its hourly plan lines and `field` twice a day. Extra attention around FOMC (Dec 9) and CPI (Dec 10). |
+| Dec 11 (last day) | It closes any short at 23:45 and stays quiet for an hour after the end. |
+| Dec 14 to 18 | It moves on to the finals by itself (top 3; restart with `--goal-rank 1` to play for 1st only). |
 
 ## Questions for the organizers' Discord
 
@@ -144,6 +174,8 @@ The optimizer adds this volatility automatically when an event falls before the 
 8. Can we convert BTC to ETH directly (one fee instead of two)?
 9. Is the platform's price feed known to jump about 1% above the market at times (we saw it 11-15%
    of the time)? Which price is used for the final valuation? Are trades at spiked prices valid?
-10. Is the 2% loan fee charged in the competition? We saw none in practice.
+10. Is the 2% loan fee charged in the competition? We measured 0.2% in practice.
 11. If the platform's price lags real exchanges, is trading on that lag allowed? Do not do it
    without a clear yes: the commission's decisions are final.
+12. The leaderboard does not subtract open loans. Will the final ranking use real value (debt
+   subtracted)?

@@ -12,14 +12,16 @@ finals, top 3 win).
 
 | Part | What it does |
 |---|---|
-| `tradem/lockin.py` | **The lock-in strategy** that `watch` runs by default (see STRATEGY.md). |
+| `tradem/bellman.py` | **The Bellman controller** that `watch` runs by default: dynamic programming over (hour, our value, ETH move, position) for the best chance of the top K, re-planned every hour from the live field (see STRATEGY.md). |
+| `tradem/volatility.py` | Hour-by-hour volatility forecast (HAR model, time-of-day profile, fat tails) that the controller plans with. |
+| `tradem/chase.py`, `tradem/lockin.py` | The simpler chase-and-lock strategy (`watch --strategy lockin`). |
 | `tradem/tournament.py` | **Monte Carlo rank optimizer.** Simulates 20,000 paths to the end of the round and picks the position with the best chance of finishing in the top K, after fees, loan costs and event volatility. |
 | `tradem/exposure.py` | Estimates every team's BTC/ETH position, how often it trades, and whether it is idle, from the leaderboard history. |
 | `tradem/signals.py` | Trend view calibrated on 4 years of hourly data (small on purpose, see RESEARCH.md). |
 | `tradem/events.py` | FOMC / CPI calendar with measured extra volatility. |
 | `tradem/shorts.py` | Short selling through loans: open, cover, and the midnight guard. |
 | `tradem/autopilot.py` | The decision rules `watch` follows (tested on their own). |
-| `tradem/backtest.py` | Replays 285 historical rounds against a simulated field of 59 teams. |
+| `tradem/backtest.py` | Replays 285 historical rounds against a simulated field (`backtest` for the optimizer, `league` for the controller vs chase-and-lock). |
 | `tradem/executor.py` | Turns target weights into trades: dry run by default, price guard, order splitting, kill switch, daily budget. |
 | `tradem/execution.py` | Price guard: waits out the platform's price spikes before each trade, reads real fill prices. |
 | `tradem/client.py` | API client for the live platform (same routes as its web app). |
@@ -63,6 +65,7 @@ No login needed (try these now):
 | `python bot.py signal` | Trend, volatility, expected moves, upcoming events, time to the next loan interest charge. |
 | `python bot.py demo` | Fake leaderboard of 30 teams on real prices: estimated vs true positions, then advice. |
 | `python bot.py backtest` | Replays 4 years of 5-day rounds against a simulated field. Add `--round final` for top 3 of 20. |
+| `python bot.py league` | The Bellman controller vs chase-and-lock vs cash on the same 285 rounds. `--field idle/default/competitive/shorting`, `--round final`. Takes several minutes. |
 
 With your login:
 
@@ -76,7 +79,7 @@ With your login:
 | `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
 | `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs the **chase-and-lock strategy** every minute: hold ETH (long, or short with `--direction short`) until the target (+0.25% elimination, +5% with `--round final`, or `--target 0.03`), then cash. Records the full leaderboard, sends Discord alerts. `--strategy optimizer` follows the Monte Carlo optimizer instead. |
+| `python bot.py watch` | Runs the **Bellman controller**: every hour it re-plans from the live leaderboard (prints the chance of the top K for each position: short, half short, cash, half long, long), every minute it acts on the plan. Closes shorts before midnight, moves on from the elimination to the finals by itself. Records the full leaderboard, sends Discord alerts. `--goal-rank 1` aims for 1st place instead of the round's top K. `--strategy lockin` runs the simpler chase-and-lock (`--direction`, `--target`), `--strategy optimizer` the Monte Carlo optimizer. |
 | `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
 | `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
 | `python bot.py watch --auto --live` | Also trades. |
@@ -101,8 +104,12 @@ so start `watch` (or `record`) before the round begins and keep it running on on
   (skip with `--yes`, which `watch` does not need).
 - **Kill switch:** a file named `STOP` in the repo folder blocks every trade. Windows:
   `New-Item STOP` (remove with `Remove-Item STOP`). Mac/Linux: `touch STOP`.
-- **Midnight guard:** with `--auto` (or `--auto-cover`), `watch` closes any short 20 minutes
-  before 00:00 Polish time, waking up early to do it. Without it, it sends a Discord warning.
+- **Midnight guard:** with `--auto`, `watch` closes any short 20 minutes before 00:00 Polish time
+  (15 minutes on a round's last night, so it is closed before the 23:50 valuation) and reopens it
+  after midnight if the plan still wants it. Without `--auto`, it sends a Discord warning.
+- **No loan at a valuation that counts:** the leaderboard does not subtract open loans (a platform
+  bug we reported and do not use). The bot closes shorts before every round ends and stays quiet
+  around round starts and ends.
 - **Daily budget:** at most 12 live trades a day unless you pass `--max-trades`.
 - **Price guard:** the platform ignores the price limit we send, and its price sometimes jumps
   about 1% above the real market for a few seconds. Before every trade (and every $100k chunk of
@@ -127,7 +134,9 @@ Each round runs 120 hours straight, so the bot must not stop.
 - Windows: `powershell -ExecutionPolicy Bypass -File scripts\run_forever.ps1`
 - Linux server (inside tmux): `./scripts/run_forever.sh`
 
-Both run `watch --auto --live` unless you pass other arguments.
+Both run `watch --auto --live` (the Bellman controller) unless you pass other arguments. Leave it
+running: it plays practice until the elimination starts, goes quiet for the half hour before each
+round starts and the hour after each round ends, and moves on to the finals by itself.
 
 **Windows must not sleep:** Settings, System, Power, set "When plugged in, put my device to sleep
 after" to Never, keep the laptop plugged in, and set closing the lid to "Do nothing" (or keep it

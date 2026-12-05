@@ -186,12 +186,13 @@ def midnights_between(start: datetime, hours: float, tz=CET) -> int:
     return count
 
 
-def active_round(name: str, now: datetime, grace_h: float = 1.0) -> tuple[str, bool]:
-    """(round to play, quiet) where quiet means: open nothing new yet.
+def active_round(name: str, now: datetime, grace_h: float = 1.0, before_start_h: float = 0.5) -> tuple[str, bool]:
+    """(round to play, quiet) where quiet means: close shorts and open nothing new.
 
     Plays `name` until it ends, then moves on to the next round by itself, so a bot left running
-    goes from the elimination to the finals. For grace_h hours after a round ends it stays quiet,
-    so nothing is open around that round's final valuation.
+    goes from the elimination to the finals. It stays quiet for grace_h hours after a round ends
+    (nothing open around that round's final valuation) and for before_start_h hours before a
+    round starts (no practice loan may be open when the platform resets the accounts).
     """
     order = sorted(ROUNDS, key=lambda r: ROUNDS[r]["start"])
     current = name
@@ -199,6 +200,8 @@ def active_round(name: str, now: datetime, grace_h: float = 1.0) -> tuple[str, b
         current = order[order.index(current) + 1]
     ended = [ROUNDS[r]["end"] for r in order if ROUNDS[r]["end"] < now]
     quiet = bool(ended) and (now - max(ended)).total_seconds() < grace_h * 3600.0
+    to_start = (ROUNDS[current]["start"] - now).total_seconds()
+    quiet = quiet or 0.0 < to_start <= before_start_h * 3600.0
     return current, quiet
 
 

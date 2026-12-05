@@ -28,7 +28,9 @@ def run_cycles(monkeypatch, tmp_path, platform, steps, market=None, direction=No
         done["n"] += 1
     monkeypatch.setattr(bot, "_sleep_recording", after_cycle)
     with pytest.raises(KeyboardInterrupt):
-        argv = ["watch", "--auto", "--live"] + (["--direction", direction] if direction else []) + list(argv_extra)
+        strategy = [] if "--strategy" in argv_extra else ["--strategy", "lockin"]
+        argv = ["watch", "--auto", "--live"] + strategy + (["--direction", direction] if direction else []) \
+            + list(argv_extra)
         bot.cmd_watch(bot.build_parser().parse_args(argv))
 
 

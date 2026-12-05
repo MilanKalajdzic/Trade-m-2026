@@ -1078,13 +1078,14 @@ def build_parser() -> argparse.ArgumentParser:
     trade_args(c)
     c.set_defaults(fn=cmd_cover)
 
-    w = add("watch", help="run the strategy in a loop (lock-in by default), optionally trade")
+    w = add("watch", help="run the strategy in a loop (the Bellman controller by default), optionally trade")
     advice_args(w)
     trade_args(w)
-    w.add_argument("--strategy", choices=["lockin", "bellman", "optimizer"], default="lockin",
-                   help="lockin (default): chase with ETH until the target, then cash. "
-                        "bellman: the dynamic-programming controller (best chance of the top K). "
-                        "optimizer: follow the Monte Carlo optimizer")
+    w.add_argument("--strategy", choices=["bellman", "lockin", "optimizer"],
+                   default=os.environ.get("TRADEM_STRATEGY", "bellman"),
+                   help="bellman (default): the dynamic-programming controller, the best chance of the top K. "
+                        "lockin: chase with ETH until the target, then cash. "
+                        "optimizer: follow the Monte Carlo optimizer. Or TRADEM_STRATEGY")
     w.add_argument("--goal-rank", type=int, default=None,
                    help="bellman: finish in the top this many (default: 20 elimination, 3 final)")
     w.add_argument("--replan", type=float, default=60.0, help="bellman: minutes between re-plans (default 60)")
