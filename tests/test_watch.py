@@ -1,0 +1,50 @@
+"""The lock-in watch loop end to end, against the fake platform from the self-test tests."""
+import pytest
+
+import bot
+from tests.test_selftest import FakePlatform
+
+
+def run_cycles(monkeypatch, tmp_path, platform, steps, market=None):
+    """Run watch --auto --live; steps[i](platform) is applied after cycle i; stop after the last."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    monkeypatch.setattr(bot.engine, "make_client", lambda: platform)
+
+    class FakeCoinbase:
+        def __init__(self, timeout=5):
+            pass
+
+        def spot(self, coin):
+            return (market or platform.prices)[coin]
+    monkeypatch.setattr(bot, "Coinbase", FakeCoinbase)
+    done = {"n": 0}
+
+    def after_cycle(seconds, recorder):
+        if done["n"] >= len(steps):
+            raise KeyboardInterrupt
+        steps[done["n"]](platform)
+        done["n"] += 1
+    monkeypatch.setattr(bot, "_sleep_recording", after_cycle)
+    with pytest.raises(KeyboardInterrupt):
+        bot.cmd_watch(bot.build_parser().parse_args(["watch", "--auto", "--live"]))
+
+
+def test_buys_eth_at_the_start_then_locks_in_above_one_million(monkeypatch, tmp_path):
+    p = FakePlatform(fee=0.001)
+
+    def eth_up(pl):
+        pl.prices["ETH"] *= 1.006
+    run_cycles(monkeypatch, tmp_path, p, [eth_up, lambda pl: None])
+    assert p.bal["ETH"] < 0.001                       # sold everything
+    assert p.bal["USD"] > 1_000_000                   # locked in above the idle teams' wall
+
+
+def test_a_platform_spike_does_not_trigger_the_lock(monkeypatch, tmp_path):
+    p = FakePlatform(fee=0.001)
+    market = dict(p.prices)                           # Coinbase stays put
+
+    def spike(pl):
+        pl.prices["ETH"] = market["ETH"] * 1.0105      # platform alone jumps 1.05%
+    run_cycles(monkeypatch, tmp_path, p, [spike], market=market)
+    assert p.bal["ETH"] > 700                         # still holding: the spike was ignored

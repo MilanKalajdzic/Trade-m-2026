@@ -37,7 +37,8 @@ def test_backtest_runs_end_to_end():
     t, btc, eth = synthetic_history()
     results = run_backtest(t, btc, eth, field_size=9, target_rank=3, n_sims=200, every_h=24)
     names = [r.policy for r in results]
-    assert names == ["Cash all round", "All-in ETH, hold", "Trend follower", "Optimizer", "Optimizer + shorts"]
+    assert names == ["Cash all round", "All-in ETH, hold", "Trend follower", "Lock-in above $1M",
+                     "Optimizer", "Optimizer + shorts"]
     assert all(len(r.ranks) == len(results[0].ranks) > 0 for r in results)
     assert all(1 <= rank <= 10 for r in results for rank in r.ranks)
 

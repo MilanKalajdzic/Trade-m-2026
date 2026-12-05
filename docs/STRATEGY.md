@@ -24,6 +24,20 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 - **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
   `python bot.py field` turns it into every team's BTC/ETH position.
 
+## The main strategy: lock in above $1,000,000
+
+`python bot.py watch --auto --live` runs it, checking every minute:
+1. At the start (cash at $1M), buy ETH.
+2. As soon as our value is $1M plus the cost of selling (about $1,002,500), sell everything.
+3. Stay in cash for the rest of the round. Never buy back in (unless we somehow sit below $1M in cash).
+
+Why: many teams never trade and sit at exactly $1M, ties go by registration order, and the average
+active team loses money. Finishing a little above $1M is usually enough, and a price path touches
+"slightly above the start" far more often than it ends there. Backtest: top 20 in about 90% of
+rounds against a mostly idle field, top 3 in 47% of finals (details in RESEARCH.md section 6).
+Watch the field with `field` and `leaderboard`: if many active teams sit far above $1M late in a
+round, the cutoff is higher than $1M and we should think again (`advise` shows the numbers).
+
 ## The downtrend playbook (market on Dec 4: BTC -40% in 30 days, ETH -37%)
 
 1. **Do not short just because it is falling.** In four years of data, downtrends did not

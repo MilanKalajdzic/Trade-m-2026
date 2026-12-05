@@ -140,3 +140,28 @@ a few dollars).
 
 Also seen: when a new valuation time appears, the live leaderboard keeps showing the previous
 values for up to a minute. The recorder now waits for the new values instead of saving stale ones.
+
+## 6. The lock-in strategy (Dec 5)
+
+The practice leaderboard (36 of 41 teams idle at exactly $1M, ties ordered by registration)
+changed the question from "which position" to "how do we finish above $1M". A price path touches a
+level just above its start far more often than it finishes above it, so: hold ETH until our value
+is $1M plus the cost of selling, then sit in cash for the rest of the round.
+
+Backtest, 285 historical 5-day rounds, fee 0.2%, ties at $1M counted against us:
+
+| Setup | Lock-in | Buy ETH and hold | Cash | Optimizer (hourly) |
+|---|---|---|---|---|
+| Mostly idle field (70% idle), top 20 of 60 | **89.5%** | 48.4% | 0% | 89.5% (143 rounds) |
+| Mostly idle field, top 3 of 20 | **47.0%** | 38.6% | 0% | 44.1% (46.9% with shorts) |
+| More active field (20% idle), top 20 of 60 | **46.3%** | 37.9% | 32.6% | 49.7% (143 rounds) |
+| More active field, top 3 of 20 | **31.9%** | 24.2% | 0% | not run |
+
+- Lock as soon as possible: a margin of one selling fee (0.25% over $1M) did best; waiting for a
+  1-2% cushion dropped the top-20 rate from 90% to 67-75%. ETH beat BTC and 50/50 as the asset to
+  hold, by 1-2 points (higher volatility touches the level sooner).
+- A "dynamic" version that chased the current K-th best team and bought back in when overtaken did
+  much worse (13.7% to 31.2% in three setups): mid-round leaders often fall back by the end.
+- The optimizer, given lock-in plans and hourly decisions, came close but did not beat the plain
+  rule. So `watch` uses the plain rule by default; the optimizer remains as an advisor and as
+  `--strategy optimizer`.

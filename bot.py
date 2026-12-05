@@ -15,7 +15,7 @@ With your trade'm login (.env):
   python bot.py rebalance   move to target weights, e.g. --eth 1 (dry run unless --live)
   python bot.py short       open a short with a loan, e.g. --coin ETH --weight 0.5
   python bot.py cover       close the open short
-  python bot.py watch       advise every 10 minutes; trade with --auto --live
+  python bot.py watch       run the lock-in strategy every minute; trade with --auto --live
   python bot.py record      only save the full leaderboard history (watch does this too)
   python bot.py pricecheck  compare the platform's prices with Coinbase for 10 minutes (no trades)
   python bot.py leaderboard the platform's leaderboard order and how it breaks ties
@@ -269,6 +269,8 @@ def cmd_status(args) -> None:
         print(f"  Cutoff (#{k}): {cut.get('name')} at ${float(cut.get('latestBaseCurrencyBalance') or cut.get('balance') or 0):,.2f}")
     if me is None:
         print("  (could not find our team on the leaderboard: set TRADEM_TEAM_ID or TRADEM_TEAM_NAME)")
+    from tradem.lockin import lockin_target
+    print(f"  Lock-in rule: {lockin_target(acc.value, acc.weights)[1]}")
 
 
 def cmd_field(args) -> None:
@@ -516,7 +518,70 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
         alerter.send(f"{mode}Opened {target.name}: {action.reason}. It will be closed before 00:00.")
 
 
+def _rule_value(acc, cb, max_dev: float) -> float:
+    """Our value for the lock-in decision, with each coin priced at most 0.3% above Coinbase,
+    so a short platform price spike cannot trigger a sale that lands below $1M."""
+    value = acc.holdings.usd
+    for coin in ("BTC", "ETH"):
+        price = acc.prices[coin]
+        try:
+            price = min(price, cb.spot(coin) * (1.0 + max_dev))
+        except Exception:
+            pass
+        value += acc.holdings.net(coin) * price
+    return value
+
+
+def cmd_watch_lockin(args) -> None:
+    from tradem.history import RankingRecorder
+    from tradem.lockin import lock_level, lockin_target
+
+    client = engine.make_client()
+    cb = Coinbase(timeout=5)
+    alerter = Alerter()
+    recorder = RankingRecorder(client)
+    interval = args.interval or 60
+    mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
+    print(f"Lock-in strategy, checking every {interval}s ({mode}). Lock level ${lock_level():,.2f}. Ctrl+C to stop.\n")
+    alerter.send(f"Watch started: lock-in strategy ({mode}), lock level ${lock_level():,.2f}.")
+    last_reason, last_rank_check, rank_txt = None, 0.0, ""
+    while True:
+        try:
+            acc = engine.load_account(client)
+            if acc.holdings.has_debt:
+                print("!! A short is open. The lock-in strategy does not use shorts: run python bot.py cover --live")
+                alerter.send("A short is open while the lock-in strategy runs: cover it.", key="short", cooldown_s=1800)
+            value = _rule_value(acc, cb, args.max_dev)
+            target, reason = lockin_target(value, acc.weights)
+            if time.time() - last_rank_check > 600:
+                ranking = client.ranking()
+                me = engine.find_me(ranking, acc.account_id)
+                rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
+                rank_txt = f"  rank {rank}/{len(ranking)}" if rank else ""
+                last_rank_check = time.time()
+            print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  BTC {acc.weights[0]:.0%} ETH {acc.weights[1]:.0%}{rank_txt}  {reason}")
+            if target is not None:
+                if not args.auto:
+                    if reason != last_reason:
+                        alerter.send(f"Lock-in rule says: {reason} (auto-trading is off).")
+                else:
+                    orders = plan_rebalance(acc.holdings, acc.prices, target[0], target[1], band=0.0,
+                                            slippage=args.slippage)
+                    if orders:
+                        _executor(client, acc, args, alerter).execute(orders)
+                        alerter.send(("" if args.live else "[dry run] ") + reason)
+            last_reason = reason
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(f"!! {type(exc).__name__}: {exc}")
+            alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
+        _sleep_recording(interval, recorder)
+
+
 def cmd_watch(args) -> None:
+    if args.strategy == "lockin":
+        return cmd_watch_lockin(args)
     from tradem.history import RankingRecorder
 
     client = engine.make_client()
@@ -529,7 +594,7 @@ def cmd_watch(args) -> None:
     os.makedirs(LOG_DIR, exist_ok=True)
     advice_log = os.path.join(LOG_DIR, "advice.csv")
     trading = "LIVE" if args.live else "dry run"
-    print(f"Watching every {args.interval}s. Auto-trading: {'on (' + trading + ')' if args.auto else 'off'}. "
+    print(f"Watching every {args.interval or 600}s. Auto-trading: {'on (' + trading + ')' if args.auto else 'off'}. "
           f"Discord alerts: {'on' if alerter.enabled else 'off'}. Ctrl+C to stop.\n")
     alerter.send(f"Watch started ({args.round}, auto-trading {'on, ' + trading if args.auto else 'off'}).")
     last_trade, last_best, last_inside = 0.0, None, None
@@ -561,7 +626,7 @@ def cmd_watch(args) -> None:
                     alerter.send(f"We are now rank {rank} of {n}: {'INSIDE' if inside else 'OUTSIDE'} the top {k}.")
                 last_inside = inside
             action = decide(best.allocation, gain, has_loan, minutes_to_midnight(),
-                            (time.time() - last_trade) / 60.0, settings)
+                            (time.time() - last_trade) / 60.0, settings, current=advice.current)
             print(f"Action: {action.kind} ({action.reason})")
             if action.kind == "alert":
                 alerter.send(f"WARNING: {action.reason}. Run: python bot.py cover --live", key="guard", cooldown_s=600)
@@ -573,7 +638,7 @@ def cmd_watch(args) -> None:
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
-        _sleep_recording(sleep_seconds(args.interval, has_loan, minutes_to_midnight(), args.guard), recorder)
+        _sleep_recording(sleep_seconds(args.interval or 600, has_loan, minutes_to_midnight(), args.guard), recorder)
 
 
 # ------------------------------------------------------------------------ main
@@ -674,11 +739,14 @@ def build_parser() -> argparse.ArgumentParser:
     trade_args(c)
     c.set_defaults(fn=cmd_cover)
 
-    w = add("watch", help="advise in a loop, optionally trade")
+    w = add("watch", help="run the strategy in a loop (lock-in by default), optionally trade")
     advice_args(w)
     trade_args(w)
-    w.add_argument("--interval", type=int, default=600, help="seconds between runs (default 600)")
-    w.add_argument("--auto", action="store_true", help="trade when the best position is clearly better")
+    w.add_argument("--strategy", choices=["lockin", "optimizer"], default="lockin",
+                   help="lockin (default): hold ETH until $1M plus selling cost, then cash. "
+                        "optimizer: follow the Monte Carlo optimizer")
+    w.add_argument("--interval", type=int, default=None, help="seconds between runs (lockin 60, optimizer 600)")
+    w.add_argument("--auto", action="store_true", help="trade (with --live for real)")
     w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")
     w.add_argument("--guard", type=float, default=20.0, help="minutes before midnight to close shorts (default 20)")
     w.add_argument("--min-edge", type=float, default=0.05, help="min gain in P(top K) before trading (default 0.05)")

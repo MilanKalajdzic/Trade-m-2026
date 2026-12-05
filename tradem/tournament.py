@@ -29,6 +29,7 @@ class Allocation:
     name: str
     w_btc: float
     w_eth: float
+    lock_at: float | None = None   # lock-in plan: hold this until our value reaches lock_at, then cash
 
     @property
     def is_long_only(self) -> bool:
@@ -182,10 +183,14 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
         comp_final = np.zeros((n_sims, 0))
         wins = np.zeros(0, dtype=bool)
 
+    h = max(horizon_h, 1e-6)
     outcomes: list[Outcome] = []
     for alloc in candidates:
         cost = switching_cost(my_value, current, alloc, loan_nights=loan_nights)
-        mine = (my_value - cost) * (1.0 + alloc.w_btc * rb + alloc.w_eth * re)
+        start = my_value - cost
+        mine = start * (1.0 + alloc.w_btc * rb + alloc.w_eth * re)
+        if alloc.lock_at:
+            mine = _apply_lock_in(mine, start, alloc, stats, h, extra_var, rng)
         # Exact ties only happen with idle teams while we are idle too (all at $1,000,000).
         # The platform orders ties by something like registration time, not in our favor.
         rank = 1 + (comp_final > mine[:, None]).sum(axis=1) + ((comp_final == mine[:, None]) & wins[None, :]).sum(axis=1)
@@ -202,9 +207,52 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
     return outcomes
 
 
+def _apply_lock_in(terminal: np.ndarray, start: float, alloc: Allocation, stats: MarketStats, h: float,
+                   extra_var: tuple[float, float], rng: np.random.Generator, fee: float = FEE) -> np.ndarray:
+    """Final value of a lock-in plan: hold the allocation until the value touches lock_at, then cash.
+
+    For a random walk that ends at x, the chance that it touched a level b > 0 on the way is
+    exp(-2 b (b - x) / variance) (Brownian bridge; 1 if it ends above b). That lets us score the
+    plan from the same terminal draws as every other candidate.
+    """
+    wb, we = alloc.w_btc, alloc.w_eth
+    var = (wb * stats.vol_btc_h) ** 2 + (we * stats.vol_eth_h) ** 2 \
+        + 2 * wb * we * stats.corr * stats.vol_btc_h * stats.vol_eth_h
+    var = var * h + wb * wb * extra_var[0] + we * we * extra_var[1]
+    if var <= 0 or start <= 0:
+        return terminal
+    b = np.log(alloc.lock_at / start)
+    locked = alloc.lock_at * (1.0 - fee * (abs(wb) + abs(we)))
+    if b <= 0:
+        return np.full_like(terminal, locked)
+    x = np.log(np.maximum(terminal, 1e-9) / start)
+    p_hit = np.where(x >= b, 1.0, np.exp(-2.0 * b * (b - x) / var))
+    return np.where(rng.random(len(terminal)) < p_hit, locked, terminal)
+
+
+def lockin_candidates(my_value: float, competitors: Sequence[Competitor], target_rank: int, *,
+                      fee: float = FEE, buffer: float = 0.0005) -> list[Allocation]:
+    """Plans that hold ETH (or BTC) until we are above today's cutoff by the selling cost, then cash.
+
+    The cutoff is the value of the K-th best competitor now (the idle teams' $1M wall when most
+    of the field never trades). Backtests: this kind of plan reached the top 20 in about 90% of
+    rounds against a mostly idle field.
+    """
+    ranked = sorted((c.value for c in competitors if np.isfinite(c.value)), reverse=True)
+    if len(ranked) < target_rank:
+        return []
+    level = ranked[target_rank - 1] * (1.0 + fee + buffer)
+    if my_value >= level:
+        return []
+    return [Allocation(f"ETH until ${level:,.0f}, then cash", 0.0, 1.0, lock_at=level),
+            Allocation(f"BTC until ${level:,.0f}, then cash", 1.0, 0.0, lock_at=level)]
+
+
 def default_candidates(current: Allocation, competitors: Sequence[Competitor], target_rank: int, *,
-                       allow_short: bool = False, short_sizes: Sequence[float] = (0.5, 1.0)) -> list[Allocation]:
-    """A small menu of positions worth comparing, including copies of the teams at the cutoff."""
+                       allow_short: bool = False, short_sizes: Sequence[float] = (0.5, 1.0),
+                       my_value: float | None = None) -> list[Allocation]:
+    """A small menu of positions worth comparing, including copies of the teams at the cutoff
+    and, when my_value is given, lock-in plans."""
     menu = [
         Allocation("Hold (current)", current.w_btc, current.w_eth),
         Allocation("Cash", 0.0, 0.0),
@@ -227,6 +275,8 @@ def default_candidates(current: Allocation, competitors: Sequence[Competitor], t
                     if total > 1.0:
                         wb, we = wb / total, we / total
                 menu.append(Allocation(f"Copy #{k + 1} {c.name}", round(wb, 2), round(we, 2)))
+    if my_value is not None:
+        menu += lockin_candidates(my_value, competitors, target_rank)
     if allow_short:
         for size in short_sizes:
             menu += [Allocation(f"Short BTC {size:.0%}", -size, 0.0),
@@ -238,7 +288,7 @@ def _dedupe(menu: Iterable[Allocation]) -> list[Allocation]:
     seen: set[tuple[float, float]] = set()
     out = []
     for a in menu:
-        key = (round(a.w_btc, 2), round(a.w_eth, 2))
+        key = (round(a.w_btc, 2), round(a.w_eth, 2), a.lock_at)
         if key in seen:
             continue
         seen.add(key)

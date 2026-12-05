@@ -26,6 +26,9 @@ from .tournament import Allocation, Competitor, default_candidates, evaluate, sw
 ROUND_H = 120
 WARMUP_H = 721
 MENU = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (0.0, 1.0)]
+# A field like the practice leaderboard on Dec 5: most teams never trade.
+IDLE_FIELD_MIX = [("cash", 0.70), ("hodl_btc", 0.05), ("hodl_eth", 0.05), ("random_daily", 0.08),
+                  ("trend", 0.04), ("dip_buyer", 0.05), ("gambler", 0.03)]
 FIELD_MIX = [("cash", 0.20), ("hodl_btc", 0.10), ("hodl_eth", 0.10), ("hodl_mix", 0.10),
              ("random_daily", 0.20), ("trend", 0.15), ("dip_buyer", 0.10), ("gambler", 0.05)]
 
@@ -124,8 +127,8 @@ def field_policy(kind: str, rng: np.random.Generator) -> Callable[[Window, int, 
     return {"trend": trend, "dip_buyer": dip_buyer}[kind]
 
 
-def make_field(n: int, rng: np.random.Generator) -> list[tuple[str, Callable]]:
-    kinds = [k for k, share in FIELD_MIX for _ in range(int(round(share * n)))]
+def make_field(n: int, rng: np.random.Generator, mix=None) -> list[tuple[str, Callable]]:
+    kinds = [k for k, share in (mix or FIELD_MIX) for _ in range(int(round(share * n)))]
     while len(kinds) < n:
         kinds.append("random_daily")
     kinds = kinds[:n]
@@ -163,6 +166,8 @@ class OptimizerConfig:
     exposure_noise: float = 0.1   # error of our exposure estimates for other teams
     mix_tau_h: float | None = None   # None: per-team activity model (what the live bot uses)
     start_h: int = 0              # stay in cash until this hour, then let the optimizer act
+    ties_against_us: bool = False # idle teams at exactly our value rank above us (registration order)
+    lock_in: bool = True          # include lock-in plans in the menu
     seed: int = 0
 
 
@@ -196,21 +201,33 @@ def run_optimizer(w: Window, field_values: np.ndarray, field_wb: np.ndarray, fie
             comps.append(Competitor(
                 str(j), str(j), float(field_values[h, j]), float(field_wb[h, j] + nz[0]), float(field_we[h, j] + nz[1]),
                 switch_rate_h=switch_rate(changes, h, static) if cfg.mix_tau_h is None else None,
-                w_sd=0.0 if static else cfg.exposure_noise))
+                w_sd=0.0 if static else cfg.exposure_noise, wins_ties=cfg.ties_against_us))
         wb, we = book.weights(pb, pe)
         current = Allocation("Hold (current)", wb, we)
         nights = sum(1 for k in range(h + 1, ROUND_H) if w.is_cet_midnight(k))
-        menu = default_candidates(current, comps, cfg.target_rank, allow_short=cfg.allow_short)
+        menu = default_candidates(current, comps, cfg.target_rank, allow_short=cfg.allow_short,
+                                  my_value=book.value(pb, pe) if cfg.lock_in else None)
         outcomes = evaluate(book.value(pb, pe), current, menu, comps, cfg.target_rank, horizon, stats,
                             n_sims=cfg.n_sims, seed=int(rng.integers(1 << 31)), view_btc=views[0],
                             view_eth=views[1], loan_nights=nights, mix_tau_h=cfg.mix_tau_h)
         best = outcomes[0]
         hold = next(o for o in outcomes if o.allocation.name == "Hold (current)")
         has_short = book.btc < 0 or book.eth < 0
-        action = decide(best.allocation, best.p_target - hold.p_target, has_short, 1e9, 1e9, settings)
+        action = decide(best.allocation, best.p_target - hold.p_target, has_short, 1e9, 1e9, settings, current=current)
         if action.kind in ("rebalance", "cover_then_rebalance", "open_short"):
             book.set_weights(best.allocation.w_btc, best.allocation.w_eth, pb, pe)
     return book
+
+
+def lockin_policy(buffer: float = 0.0005, risk: tuple[float, float] = (0.0, 1.0)):
+    """The live lock-in rule (tradem.lockin), checked every hour."""
+    from .lockin import lockin_target
+
+    def policy(w: Window, h: int, b: Book):
+        pb, pe = w.price(h)
+        target, _ = lockin_target(b.value(pb, pe), b.weights(pb, pe), buffer=buffer, risk=risk)
+        return target
+    return policy
 
 
 def run_simple(w: Window, policy: Callable[[Window, int, Book], tuple[float, float] | None]) -> Book:
@@ -247,30 +264,37 @@ def windows(times: np.ndarray, btc: np.ndarray, eth: np.ndarray, stride_h: int =
 
 def run_backtest(times: np.ndarray, btc: np.ndarray, eth: np.ndarray, *, field_size: int, target_rank: int,
                  stride_h: int = ROUND_H, n_sims: int = 1500, every_h: int = 4, seed: int = 1,
-                 progress: Callable[[int, int], None] | None = None) -> list[Result]:
+                 progress: Callable[[int, int], None] | None = None, mix=None,
+                 ties_against_us: bool = False) -> list[Result]:
+    """ties_against_us: idle teams tied with us at exactly $1M rank above us (the live platform
+    orders ties by registration, so a late-registered team loses them)."""
     wins = windows(times, btc, eth, stride_h)
     policies = {
         "Cash all round": lambda: (lambda w, h, b: None),
         "All-in ETH, hold": lambda: (lambda w, h, b: (0.0, 1.0) if h == 0 else None),
         "Trend follower": lambda: field_policy("trend", np.random.default_rng(0)),
+        "Lock-in above $1M": lambda: lockin_policy(),
     }
     results = {name: Result(name) for name in list(policies) + ["Optimizer", "Optimizer + shorts"]}
     for n_done, w in enumerate(wins):
         rng = np.random.default_rng(seed + w.start)
-        teams = make_field(field_size, rng)
+        teams = make_field(field_size, rng, mix)
         fv, fwb, fwe = run_field(w, teams)
         final_field = fv[-1]
         pb, pe = w.price(ROUND_H)
         score = w.start_score()
         books = {name: run_simple(w, make()) for name, make in policies.items()}
-        base = OptimizerConfig(target_rank=target_rank, every_h=every_h, n_sims=n_sims, seed=seed + w.start)
+        base = OptimizerConfig(target_rank=target_rank, every_h=every_h, n_sims=n_sims, seed=seed + w.start,
+                               ties_against_us=ties_against_us)
         books["Optimizer"] = run_optimizer(w, fv, fwb, fwe, base)
         books["Optimizer + shorts"] = run_optimizer(w, fv, fwb, fwe, OptimizerConfig(
-            target_rank=target_rank, every_h=every_h, n_sims=n_sims, allow_short=True, seed=seed + w.start))
+            target_rank=target_rank, every_h=every_h, n_sims=n_sims, allow_short=True, seed=seed + w.start,
+            ties_against_us=ties_against_us))
         for name, book in books.items():
             v = book.value(pb, pe)
             res = results[name]
-            res.ranks.append(1 + int(np.sum(final_field > v)))
+            ahead = final_field >= v if ties_against_us else final_field > v
+            res.ranks.append(1 + int(np.sum(ahead)))
             res.returns.append(v / 1_000_000.0 - 1.0)
             res.trend.append(score)
             res.trades.append(book.trades)

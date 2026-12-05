@@ -29,9 +29,9 @@ BASE_URL = "https://platform.tradem.online"
 # and in the platform's own web app, so it is not a secret.
 FIREBASE_API_KEY = "AIzaSyBOEvN4OzAePlFp1fSRKWJlioA9r2WPZHw"
 
-# 0.25% per trade is what the web app shows. Live tests suggest the real cost may be lower;
-# measure it with `python bot.py selftest --live` and set TRADEM_FEE in .env if it differs.
-FEE = float(os.environ.get("TRADEM_FEE", "0.0025"))
+# The web app shows 0.25% per trade; live tests (Dec 5) measured about 0.1% for normal fills.
+# 0.2% leaves a margin for rare spike fills. Override with TRADEM_FEE in .env.
+FEE = float(os.environ.get("TRADEM_FEE", "0.002"))
 MIN_TRADE_USD = 5.0           # web app constant MIN_TRANSACTION_USD
 # Coin amounts are rounded down to these steps by the platform (web app currency config).
 STEP_DECIMALS = {"BTC": 5, "ETH": 4}

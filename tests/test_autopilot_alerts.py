@@ -58,3 +58,14 @@ def test_alerter_is_silent_without_url_and_never_raises():
     def boom(m, u, k):
         raise ConnectionError("down")
     assert not Alerter("https://x", session=FakeSession(boom)).send("x")
+
+
+def test_already_in_position_is_not_a_trade():
+    plan = Allocation("ETH until $1,002,500, then cash", 0.0, 1.0, lock_at=1_002_500.0)
+    act = decide(plan, 0.3, False, 600, 999, AUTO, current=Allocation("Hold (current)", 0.0, 0.995))
+    assert act.kind == "none" and "plan" in act.reason
+
+
+def test_urgent_gain_skips_the_cooldown():
+    assert decide(Allocation("Cash", 0.0, 0.0), 0.40, False, 600, 5, AUTO).kind == "rebalance"
+    assert decide(Allocation("Cash", 0.0, 0.0), 0.08, False, 600, 5, AUTO).kind == "none"

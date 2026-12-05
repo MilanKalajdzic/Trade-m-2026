@@ -93,3 +93,20 @@ def test_valuation_spikes_can_lift_long_teams_over_a_cash_team():
                      valuation_spike=(0.15, 0.007))
     assert plain[0].p_target == 1.0
     assert spiky[0].p_target == pytest.approx(0.85, abs=0.02)   # a spiked final valuation lifts the rival past us
+
+
+def test_lock_in_plan_beats_holding_against_an_idle_wall():
+    """We are $2,000 below 30 idle teams at exactly $1M; top 20 needs a finish above $1M."""
+    from tradem.tournament import lockin_candidates, switch_rate
+    idle = [Competitor(str(i), "idle", 1_000_000.0, 0.0, 0.0, switch_rate_h=switch_rate(0, 48, True), wins_ties=True)
+            for i in range(30)]
+    cur = Allocation("Hold (current)", 0.0, 0.0)
+    from tradem.config import FEE
+    plans = lockin_candidates(998_000.0, idle, 20)        # same fee setting as the simulation uses
+    assert plans and all(p.lock_at == pytest.approx(1_000_000 * (1 + FEE + 0.0005)) for p in plans)
+    menu = [cur, Allocation("ETH 100%", 0.0, 1.0)] + plans
+    out = {o.allocation.name: o for o in evaluate(998_000.0, cur, menu, idle, 20, 96, STATS, n_sims=20000, seed=4)}
+    eth_plan = out[plans[0].name]
+    assert out["Hold (current)"].p_target == 0.0
+    assert eth_plan.p_target > 0.8 > out["ETH 100%"].p_target    # touching beats finishing above
+    assert lockin_candidates(1_004_000.0, idle, 20) == []   # already above: just cash

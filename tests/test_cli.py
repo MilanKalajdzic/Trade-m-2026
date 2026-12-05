@@ -23,6 +23,7 @@ def test_round_works_before_or_after_the_command(argv, expected):
 @pytest.mark.parametrize("argv", [
     ["demo"], ["signal"], ["backtest"], ["selftest"], ["selftest", "--live", "--short"], ["pricecheck"], ["record"], ["leaderboard"], ["valuationcheck"], ["discover"], ["status"], ["field"], ["advise"],
     ["rebalance", "--eth", "1"], ["short", "--coin", "ETH", "--weight", "0.5"], ["cover"], ["watch"],
+    ["watch", "--strategy", "optimizer", "--auto"],
 ])
 def test_every_command_parses(argv):
     args = bot.build_parser().parse_args(argv)
@@ -32,3 +33,8 @@ def test_every_command_parses(argv):
 def test_bad_round_is_rejected():
     with pytest.raises(SystemExit):
         bot.build_parser().parse_args(["backtest", "--round", "semifinal"])
+
+
+def test_watch_defaults_to_the_lock_in_strategy():
+    args = bot.build_parser().parse_args(["watch"])
+    assert args.strategy == "lockin" and args.interval is None

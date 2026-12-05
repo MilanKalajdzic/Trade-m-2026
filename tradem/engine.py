@@ -288,7 +288,8 @@ def advise(account: Account, field: Field, me_id: str | None, ctx: MarketContext
     competitors = to_competitors(field, me_id, account.prices, ranking)
     wb, we = account.weights
     current = Allocation("Hold (current)", round(wb, 4), round(we, 4))
-    candidates = default_candidates(current, competitors, target_rank, allow_short=allow_short)
+    candidates = default_candidates(current, competitors, target_rank, allow_short=allow_short,
+                                    my_value=account.value)
     outcomes = evaluate(account.value, current, candidates, competitors, target_rank, horizon_h, ctx.stats,
                         n_sims=n_sims, view_btc=views["BTC"], view_eth=views["ETH"], loan_nights=loan_nights,
                         extra_var=extra, valuation_spike=(VALUATION_SPIKE_P, VALUATION_SPIKE_SIZE))

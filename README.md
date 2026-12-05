@@ -12,6 +12,7 @@ finals, top 3 win).
 
 | Part | What it does |
 |---|---|
+| `tradem/lockin.py` | **The lock-in strategy** that `watch` runs by default (see STRATEGY.md). |
 | `tradem/tournament.py` | **Monte Carlo rank optimizer.** Simulates 20,000 paths to the end of the round and picks the position with the best chance of finishing in the top K, after fees, loan costs and event volatility. |
 | `tradem/exposure.py` | Estimates every team's BTC/ETH position, how often it trades, and whether it is idle, from the leaderboard history. |
 | `tradem/signals.py` | Trend view calibrated on 4 years of hourly data (small on purpose, see RESEARCH.md). |
@@ -75,10 +76,10 @@ With your login:
 | `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
 | `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs `advise` every 10 minutes, records the full leaderboard, logs it, sends Discord alerts. |
+| `python bot.py watch` | Runs the **lock-in strategy** every minute (hold ETH until $1M plus selling cost, then cash), records the full leaderboard, sends Discord alerts. `--strategy optimizer` follows the Monte Carlo optimizer instead. |
 | `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
 | `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
-| `python bot.py watch --auto --live` | Also trades when the best position beats holding by 5+ points. |
+| `python bot.py watch --auto --live` | Also trades. |
 
 Options for `advise`, `watch` and `demo`:
 
