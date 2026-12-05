@@ -7,7 +7,8 @@ No login needed:
   python bot.py backtest    replay 4 years of 5-day rounds against a simulated field
 
 With your trade'm login (.env):
-  python bot.py discover    sign in and dump raw API answers (run this first)
+  python bot.py selftest    check login, wallets, prices, leaderboard, loans (run this first)
+  python bot.py discover    sign in and dump raw API answers
   python bot.py status      holdings, value, weights, open short, rank
   python bot.py field       estimated BTC/ETH exposure of every team
   python bot.py advise      best position for finishing in the top K
@@ -189,6 +190,19 @@ def cmd_backtest(args) -> None:
 
 
 # ---------------------------------------------------------------- login commands
+def cmd_selftest(args) -> None:
+    from tradem.selftest import run_selftest
+
+    client = engine.make_client()
+    if args.live and not args.yes:
+        what = "buy $10 of BTC and sell it back" + (", then open and close a $20 ETH short" if args.short else "")
+        if input(f"This will {what} for real. Type YES to continue: ").strip() != "YES":
+            print("Cancelled.")
+            return
+    rep = run_selftest(client, live=args.live, short=args.short, log_path=os.path.join(LOG_DIR, "trades.csv"))
+    print("\n" + ("ALL CHECKS PASSED" if rep.all_ok else "SOME CHECKS FAILED: paste this whole output to Claude"))
+
+
 def cmd_discover(args) -> None:
     client = engine.make_client()
     client.login()
@@ -483,6 +497,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--sims", type=int, default=1000, help="simulations per decision (default 1000)")
     b.add_argument("--every", type=int, default=4, help="hours between optimizer decisions (default 4)")
     b.set_defaults(fn=cmd_backtest)
+
+    t = add("selftest", help="check everything against the real platform (tiny trades with --live)")
+    t.add_argument("--live", action="store_true", help="also buy $10 of BTC and sell it back")
+    t.add_argument("--short", action="store_true", help="with --live: also open and close a $20 ETH short")
+    t.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    t.set_defaults(fn=cmd_selftest)
 
     add("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
     add("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)

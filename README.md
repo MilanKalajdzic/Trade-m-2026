@@ -66,7 +66,8 @@ With your login:
 
 | Command | What it does |
 |---|---|
-| `python bot.py discover` | Signs in and saves the raw API answers to `logs/discover.json`. Run this first. |
+| `python bot.py selftest` | Checks login, wallets, prices, leaderboard and loans. `--live` adds a $10 buy and sell (measures the real fee), `--live --short` a $20 short. Run this first. |
+| `python bot.py discover` | Signs in and saves the raw API answers to `logs/discover.json`. |
 | `python bot.py status` | Holdings, value, exposure, open short, rank, the team at the cutoff. |
 | `python bot.py field` | Every team's estimated position, trade count, and whether it is idle. |
 | `python bot.py advise` | Every candidate position with its chance of the top K. |
