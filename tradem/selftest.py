@@ -178,7 +178,7 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
             fill = 1.0 / rate if rate > 0 else (trade_usd / got if got else float("nan"))
             held += got
             spent += trade_usd
-            append_trade_log(log_path, "LIVE", "BUY", "BTC", trade_usd, trade_usd, min_rate("BUY", pb), "ok", "selftest")
+            append_trade_log(log_path, "TEST", "BUY", "BTC", trade_usd, trade_usd, min_rate("BUY", pb), "ok", "selftest")
             measure("BUY", fill, pb, cbp, f"buy ${trade_usd:,.0f} of BTC ({i + 1}/{rounds})", got > 0, f"got {got} BTC")
             if i == 0:
                 rep.raw("trade response", resp, 400)
@@ -191,7 +191,7 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
             fill = rate if rate > 0 else (back / amount if amount else float("nan"))
             held -= amount
             received += back
-            append_trade_log(log_path, "LIVE", "SELL", "BTC", amount, back, min_rate("SELL", pb2), "ok", "selftest")
+            append_trade_log(log_path, "TEST", "SELL", "BTC", amount, back, min_rate("SELL", pb2), "ok", "selftest")
             measure("SELL", fill, pb2, cbp2, f"sell it back ({i + 1}/{rounds})", back > 0, f"got ${back:,.2f}")
     except Exception as exc:
         rep.step("live trade test", False, f"{exc}. Check the app: we may still hold {held:.5f} BTC from the test.")

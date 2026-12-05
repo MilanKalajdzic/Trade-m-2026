@@ -147,3 +147,19 @@ def test_guard_checks_every_chunk(tmp_path, monkeypatch):
     Executor(SpyClient(), WALLETS, live=True, guard=guard, max_chunk_usd=250_000).execute(
         plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
     assert guard.calls == 4
+
+
+def test_budget_ignores_selftests_and_loans_and_counts_split_orders_once(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from tradem.executor import append_trade_log
+    for _ in range(12):   # this morning's self-tests and short test
+        append_trade_log("logs/trades.csv", "LIVE", "BUY", "BTC", 1000, 1000, 1e-5, "ok", "selftest")
+        append_trade_log("logs/trades.csv", "TEST", "SELL", "BTC", 0.02, 1000, 4e4, "ok", "selftest")
+    append_trade_log("logs/trades.csv", "LIVE", "LOAN", "ETH", 0.0141, 20, 0, "ok", "")
+    append_trade_log("logs/trades.csv", "LIVE", "REPAY", "ETH", 0.0141, 0, 0, "ok", "")
+    client = SpyClient()
+    ex = Executor(client, WALLETS, live=True, max_trades_per_day=2, max_chunk_usd=100_000)
+    ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0.5, 0))     # 5 chunks, 1 order
+    assert len(client.sent) == 5
+    fresh = Executor(client, WALLETS, live=True, max_trades_per_day=2)
+    assert fresh.trades_today() == 1

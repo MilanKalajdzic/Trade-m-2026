@@ -124,3 +124,9 @@ What follows from it:
 **Short test:** borrowing 0.0141 ETH, selling, buying back and repaying worked end to end. No 2%
 loan fee was charged (USD rose by the sale proceeds minus the normal trading cost). The 10% midnight
 interest is not measured yet. Typical trading cost in the same run: 0.105% per trade.
+
+**Leaderboard on Dec 5 (practice):** 36 of 41 teams sat at exactly $1,000,000, idle. Teams tied at
+the same value are not ordered by name or id (probably registration order), and team names are not
+unique (three names appear twice), so the bot identifies teams by id. Any trade leaves us a few
+dollars below the idle wall, so a round with many idle teams is won by finishing even slightly
+above $1,000,000.

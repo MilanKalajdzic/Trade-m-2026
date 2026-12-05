@@ -689,6 +689,9 @@ def main(argv=None) -> None:
     except KeyboardInterrupt:
         print("\nStopped.")
         sys.exit(130)
+    except (RuntimeError, ValueError) as exc:   # includes TradeMError: show the message, not a traceback
+        print(f"\nError: {exc}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

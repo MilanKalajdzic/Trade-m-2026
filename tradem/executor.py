@@ -129,6 +129,18 @@ def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: flo
     return sells + buys
 
 
+def _counts_as_trade(row: dict, today: str) -> bool:
+    """One live order of ours: not a self-test, not a loan line, and a split order counts once."""
+    if not row.get("time", "").startswith(today) or row.get("mode") != "LIVE" or row.get("status") != "ok":
+        return False
+    if row.get("side") not in ("BUY", "SELL"):
+        return False
+    detail = row.get("detail", "")
+    if detail.startswith("selftest"):
+        return False
+    return "chunk " not in detail or "chunk 1/" in detail
+
+
 def append_trade_log(path: str, mode: str, side: str, coin: str, amount: float, usd_notional: float,
                      rate: float, status: str, detail: str = "") -> None:
     """One row per order, loan or repayment, in logs/trades.csv."""
@@ -164,8 +176,7 @@ class Executor:
             self._count = 0
             if os.path.exists(self.log_path):
                 with open(self.log_path, newline="") as fh:
-                    self._count = sum(1 for row in csv.DictReader(fh)
-                                      if row.get("time", "").startswith(today) and row.get("mode") == "LIVE" and row.get("status") == "ok")
+                    self._count = sum(1 for row in csv.DictReader(fh) if _counts_as_trade(row, today))
         return self._count
 
     def _log(self, order: Order, mode: str, status: str, detail: str = "") -> None:
@@ -205,12 +216,13 @@ class Executor:
                     self._log(order, "LIVE", "error", str(exc))
                     log.error("trade failed, stopping the remaining orders: %s", exc)
                     raise
-                detail = str(res)
+                detail = (label.strip(" ()") + " | " if label else "") + str(res)
                 fill = fill_price(res, order.side)
                 if fill and self.guard is not None and self.guard.reference is not None:
                     try:
                         cost = fill_cost(order.side, fill, float(self.guard.reference(order.coin)))
-                        detail = f"fill {fill:.2f}, cost vs market {cost:+.3%} | " + detail
+                        detail = (label.strip(" ()") + " | " if label else "") + \
+                            f"fill {fill:.2f}, cost vs market {cost:+.3%} | " + str(res)
                         if cost > 0.005:
                             msg = f"bad fill: {order.side} {order.coin} at ${fill:,.2f}, {cost:+.2%} vs market{label}"
                             print("  !! " + msg)
