@@ -57,6 +57,19 @@ def test_wallets_come_from_the_user_accounts(monkeypatch):
     assert acc.account_id == "A1" and acc.holdings.usd == 500_000.0
 
 
+def test_live_wrapping_under_user_key(monkeypatch):
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    acc = engine.load_account(LivePlatformClient([], {"user": {"id": "u", "defaultAccountId": None,
+                                                               "accounts": [nested("A9")]}}))
+    assert acc.account_id == "A9"
+
+
+def test_default_account_breaks_the_tie(monkeypatch):
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    client = LivePlatformClient([], {"user": {"defaultAccountId": "A2", "accounts": [nested("A1"), nested("A2")]}})
+    assert engine.load_account(client).account_id == "A2"
+
+
 def test_several_accounts_need_an_explicit_choice(monkeypatch):
     monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
     client = LivePlatformClient([], {"accounts": [nested("A1", "Practice"), nested("A2", "Competition")]})

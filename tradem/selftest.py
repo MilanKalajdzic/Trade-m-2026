@@ -45,7 +45,7 @@ def _balances(client, account_id) -> dict[str, dict]:
 
 def _shape(x: Any, depth: int = 0) -> Any:
     """Field names and types only, so a failing answer can be shared without personal values."""
-    if depth > 3:
+    if depth > 5:
         return "..."
     if isinstance(x, dict):
         return {k: _shape(v, depth + 1) for k, v in list(x.items())[:25]}
@@ -86,7 +86,7 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
     except Exception as exc:
         rep.step("wallets", False, str(exc))
         try:
-            rep.raw("shape of /ui/api/user", _shape(client.user()), 1500)
+            rep.raw("shape of /ui/api/user", _shape(client.user()), 2500)
         except Exception as exc2:
             rep.raw("/ui/api/user failed", str(exc2))
         return rep

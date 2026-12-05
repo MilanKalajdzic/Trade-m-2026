@@ -71,11 +71,16 @@ def account_wallets(client: TradeMClient, account_id: str | None = None) -> tupl
     problems = []
     try:
         user = client.user()
+        if isinstance(user, dict) and isinstance(user.get("user"), dict):
+            user = user["user"]      # the live platform answers {"user": {..., "accounts": [...]}}
         accounts = [a for a in (user.get("accounts") or [] if isinstance(user, dict) else []) if isinstance(a, dict)]
         if account_id:
             accounts = [a for a in accounts if str(a.get("id")) == str(account_id)]
         complete = [(a, find_wallets(a.get("wallets") or [])) for a in accounts]
         complete = [(a, w) for a, w in complete if set(w) == FULL]
+        default_id = user.get("defaultAccountId") if isinstance(user, dict) else None
+        if len(complete) > 1 and default_id:
+            complete = [(a, w) for a, w in complete if str(a.get("id")) == str(default_id)] or complete
         if len(complete) == 1:
             acc, wallets = complete[0]
             return wallets, str(acc.get("id")) if acc.get("id") is not None else None
