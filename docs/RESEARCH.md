@@ -79,5 +79,10 @@ What we learned building it:
   measured from the leaderboard history. Teams that never moved stay put in the simulation.
 - **The optimizer now beats every simple policy**, most clearly in the finals, and shorts help
   in downtrends. It also trades rarely (0.2 to 0.5 times per round), so fees stay small.
+- **How solid is this?** A rerun one day later (fresh data, so every window shifted by about
+  a day) gave Optimizer 40.7% vs cash 37.9% in the finals format: the overall edge of about
+  3 points held. The downtrend column did not: shorts gave 35.6% vs cash 32.2% in that run,
+  against 43.1% vs 37.9% here. Only about 59 rounds start in a downtrend, so those figures are
+  +-6 points. Trust the overall numbers, not the downtrend split.
 - **Caveat:** the field is our assumption, and ties at $1M count in our favor here. Ask the
   organizers how ties are ranked.

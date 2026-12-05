@@ -33,8 +33,10 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
    so after trading we start just below that wall. Trade when it changes our odds, not for fun.
 5. **High volatility makes the endgame bigger.** At 4% a day, teams spread apart fast, so being
    on the right side of the field in the last 24 hours matters more than ever.
-6. **Shorts are a finals weapon.** In the finals backtest, allowing shorts lifted our top-3
-   chance in downtrend rounds to 43.1% (cash: 37.9%). The bot closes them before midnight.
+6. **Shorts are a finals option, not a sure thing.** In two finals backtests, allowing shorts
+   beat cash in downtrend rounds (43.1% vs 37.9%, then 35.6% vs 32.2%), but those subsets are
+   small (+-6 points). The optimizer only picks a short when the numbers clearly favor it, and
+   the bot closes it before midnight.
 
 ## Rule 1: fees kill high-frequency trading
 
