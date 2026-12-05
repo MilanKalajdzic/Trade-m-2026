@@ -623,8 +623,13 @@ def cmd_watch_lockin(args) -> None:
             acc = _account(client)
             value = _rule_value(acc, cb, args.max_dev)
             eth_exposure = acc.holdings.net("ETH") * acc.prices["ETH"] / acc.value if acc.value > 0 else 0.0
+            now = _now()
+            if chase.refresh_state(state, now, rnd["start"]):
+                print("  New round started: forgetting the lock from practice trading.")
+                if args.live:
+                    chase.save_state(state_path, state)
             action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
-                                          minutes_to_midnight=to_midnight())
+                                          minutes_to_midnight=to_midnight(), round_over=now > rnd["end"])
             if time.time() - last_rank_check > 600:
                 ranking = client.ranking()
                 me = engine.find_me(ranking, acc.account_id)

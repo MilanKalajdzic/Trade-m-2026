@@ -74,3 +74,23 @@ def test_short_chase_rolls_at_midnight_then_locks_in(monkeypatch, tmp_path):
     value = p.bal["USD"] + p.bal["ETH"] * p.prices["ETH"]
     assert value > 1_000_000                                      # locked in above the wall
     assert '"mode": "locked"' in (tmp_path / "logs" / "chase_state.json").read_text()
+
+
+def test_round_over_closes_shorts_and_opens_nothing():
+    action, _ = chase.decide(st(), 990_000, -0.97, direction="short", lock_gain=0.05, minutes_to_midnight=600,
+                             fee=0.002, round_over=True)
+    assert action == "roll_close"
+    action, why = chase.decide(st(), 1_000_000, 0.0, direction="short", lock_gain=0.05, minutes_to_midnight=600,
+                               fee=0.002, round_over=True)
+    assert action == "wait" and "round over" in why
+
+
+def test_a_practice_lock_is_forgotten_when_the_round_starts():
+    start = datetime(2026, 12, 7, 0, 0, tzinfo=CET)
+    s = st("locked")
+    s.locked_at = (start - timedelta(days=1)).isoformat()
+    assert not chase.refresh_state(s, start - timedelta(minutes=1), start)     # still practice
+    assert chase.refresh_state(s, start + timedelta(minutes=1), start) and s.mode == "chase"
+    s2 = st("locked")
+    s2.locked_at = (start + timedelta(hours=5)).isoformat()                    # a real lock stays
+    assert not chase.refresh_state(s2, start + timedelta(hours=6), start) and s2.mode == "locked"

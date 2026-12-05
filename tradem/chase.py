@@ -60,15 +60,31 @@ def lock_value(lock_gain: float, start_value: float = START_VALUE, fee: float = 
     return start_value * (1.0 + max(lock_gain, fee + buffer))
 
 
+def refresh_state(state: ChaseState, now: datetime, round_start: datetime) -> bool:
+    """Forget a lock made before the round started (practice trading). Returns True if reset."""
+    if state.mode == "locked" and state.locked_at and now >= round_start \
+            and datetime.fromisoformat(state.locked_at) < round_start:
+        state.mode, state.locked_value, state.locked_at = "chase", None, None
+        return True
+    return False
+
+
 def decide(state: ChaseState, value: float, eth_exposure: float, *, direction: str, lock_gain: float,
-           minutes_to_midnight: float, start_value: float = START_VALUE, fee: float = FEE) -> tuple[str, str]:
+           minutes_to_midnight: float, start_value: float = START_VALUE, fee: float = FEE,
+           round_over: bool = False) -> tuple[str, str]:
     """(action, reason). Actions: hold, enter, lock, roll_close, wait.
 
     eth_exposure: net ETH value over portfolio value (negative when short). BTC is not used.
+    round_over: the round has ended; close any short (the platform's leaderboard ignores open loans,
+    so a loan must never be open at a valuation that counts) and open nothing new.
     """
     level = lock_value(lock_gain, start_value, fee)
     in_position = eth_exposure >= 0.9 if direction == "long" else eth_exposure <= -0.9
     flat = abs(eth_exposure) < 0.02
+    if round_over:
+        if eth_exposure < -0.02:
+            return "roll_close", "round over: close the short"
+        return "wait", "round over: no new positions until the next round"
     if state.mode == "locked":
         if not flat:
             return "lock", f"locked in earlier, but a position is open: back to cash"

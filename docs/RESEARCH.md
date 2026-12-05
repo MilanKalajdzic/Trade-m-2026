@@ -216,3 +216,10 @@ short +0.25% 63.6% average (worst 55.1%), long +0.25% 57.7% (worst 44.9%).
   prices, retries rejected limits, repays a loan whose coins cannot be sold, and tops up buy-backs.
 - **Price guard:** a gap above 2% is treated as a stale quote (trades fill at the market), not as a
   spike, so it does not block trading.
+
+**The leaderboard ignores open loans (confirmed Dec 5).** With a short open, our account was listed
+around $1.9M (the USD from selling borrowed ETH) while its real value was about $980k. This is a
+platform bug: reported to the organizers, and not used. The bot decides on real value (debt
+subtracted), closes shorts before every midnight (rounds end at 23:59:59, so no loan is open at the
+final valuation) and opens nothing after a round ends. Expect other teams' leaderboard values to be
+inflated while they have loans open.
