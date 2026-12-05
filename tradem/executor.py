@@ -218,9 +218,11 @@ class Executor:
                     raise
                 detail = (label.strip(" ()") + " | " if label else "") + str(res)
                 fill = fill_price(res, order.side)
+                cost_txt = ""
                 if fill and self.guard is not None and self.guard.reference is not None:
                     try:
                         cost = fill_cost(order.side, fill, float(self.guard.reference(order.coin)))
+                        cost_txt = f", {cost:+.2%} vs market"
                         detail = (label.strip(" ()") + " | " if label else "") + \
                             f"fill {fill:.2f}, cost vs market {cost:+.3%} | " + str(res)
                         if cost > 0.005:
@@ -231,7 +233,9 @@ class Executor:
                     except Exception:
                         pass
                 self._log(order, "LIVE", "ok", detail)
-                print(f"  [live] {order.describe()}{label}" + (f" -> filled at ${fill:,.2f}" if fill else " -> done"))
+                size = f"${chunk:,.2f}" if order.side == "BUY" else f"{chunk:.5f} {order.coin}"
+                print(f"  [live] {order.side} {order.coin} {size}{label}"
+                      + (f" -> filled at ${fill:,.2f}{cost_txt}" if fill else " -> done"))
                 results.append(res)
             self._count += 1
         return results
