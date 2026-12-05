@@ -38,3 +38,9 @@ def test_bad_round_is_rejected():
 def test_watch_defaults_to_the_lock_in_strategy():
     args = bot.build_parser().parse_args(["watch"])
     assert args.strategy == "lockin" and args.interval is None
+
+
+def test_roll_test_option():
+    args = bot.build_parser().parse_args(["watch", "--direction", "short", "--roll-test"])
+    assert args.roll_test == 22.0 and args.direction == "short"
+    assert bot.build_parser().parse_args(["watch"]).roll_test is None

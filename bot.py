@@ -557,13 +557,24 @@ def cmd_watch_lockin(args) -> None:
     alerter.send(f"Watch started: {direction} ETH until ${level:,.2f}, then cash ({mode}).")
     last_rank_check, rank_txt = 0.0, ""
     last_state, last_print = None, 0.0
+    started = time.time()
+
+    def to_midnight() -> float:
+        if args.roll_test is None:
+            return minutes_to_midnight()
+        # Pretend midnight is roll_test minutes after the start, to see a full roll now.
+        return (args.roll_test - (time.time() - started) / 60.0) % (24 * 60)
+    if args.roll_test is not None:
+        print(f"ROLL TEST: acting as if midnight is in {args.roll_test:g} minutes "
+              f"(close at {args.roll_test - chase.ROLL_BEFORE_MIN:g} min, reopen at "
+              f"{args.roll_test + chase.REOPEN_AFTER_MIN:g} min).\n")
     while True:
         try:
             acc = engine.load_account(client)
             value = _rule_value(acc, cb, args.max_dev)
             eth_exposure = acc.holdings.net("ETH") * acc.prices["ETH"] / acc.value if acc.value > 0 else 0.0
             action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
-                                          minutes_to_midnight=minutes_to_midnight())
+                                          minutes_to_midnight=to_midnight())
             if time.time() - last_rank_check > 600:
                 ranking = client.ranking()
                 me = engine.find_me(ranking, acc.account_id)
@@ -798,6 +809,8 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--target", type=float, default=None,
                    help="lock-in gain, e.g. 0.05 for +5%% (default: 0.0025 elimination, 0.05 final)")
     w.add_argument("--short-size", type=float, default=0.97, help="short size as a share of the portfolio (default 0.97)")
+    w.add_argument("--roll-test", type=float, nargs="?", const=22.0, default=None,
+                   help="test the midnight roll now: act as if midnight is this many minutes away (default 22)")
     w.add_argument("--interval", type=int, default=None, help="seconds between runs (lockin 60, optimizer 600)")
     w.add_argument("--auto", action="store_true", help="trade (with --live for real)")
     w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")
