@@ -17,7 +17,12 @@ class FakePlatform:
         pass
 
     def wallets(self):
-        return [{"id": self.ids[c], "currencyId": c, "balance": str(b), "accountId": "ACC"} for c, b in self.bal.items()]
+        # Like the live platform: this route answers 400; wallets come from /ui/api/user.
+        raise RuntimeError('GET /ui/api/wallet rejected (HTTP 400): {"test":{}}')
+
+    def user(self):
+        return {"id": "u1", "accounts": [{"id": "ACC", "name": "Monte Carlo Casino", "wallets": [
+            {"id": self.ids[c], "currencyId": c, "balance": str(b)} for c, b in self.bal.items()]}]}
 
     def rate(self, coin):
         return self.prices[coin]

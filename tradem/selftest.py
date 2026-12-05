@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from .client import find_wallets
 from .config import FEE, LOAN_FEE
 from .executor import append_trade_log, min_rate
 from .shorts import ShortDesk, active_loan, parse_loans
@@ -40,7 +39,19 @@ class Report:
 
 
 def _balances(client, account_id) -> dict[str, dict]:
-    return find_wallets(client.wallets(), account_id)
+    from .engine import account_wallets
+    return account_wallets(client, account_id)[0]
+
+
+def _shape(x: Any, depth: int = 0) -> Any:
+    """Field names and types only, so a failing answer can be shared without personal values."""
+    if depth > 3:
+        return "..."
+    if isinstance(x, dict):
+        return {k: _shape(v, depth + 1) for k, v in list(x.items())[:25]}
+    if isinstance(x, list):
+        return [_shape(x[0], depth + 1), f"({len(x)} items)"] if x else []
+    return type(x).__name__
 
 
 def _tx_detail(resp: Any) -> dict:
@@ -68,19 +79,16 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
         rep.step("login", False, f"{exc}. Check TRADEM_EMAIL / TRADEM_PASSWORD; try TRADEM_AUTH_MODE=bearer")
         return rep
 
+    from .engine import account_wallets
     try:
-        raw_wallets = client.wallets()
-        account_id = account_id or os.environ.get("TRADEM_ACCOUNT_ID") or None
-        wallets = find_wallets(raw_wallets, account_id)
-        ok = set(wallets) == {"USD", "BTC", "ETH"}
-        if ok:
-            account_id = account_id or next((w["accountId"] for w in wallets.values() if w.get("accountId")), None)
-        rep.step("wallets", ok, ", ".join(f"{c} {w['balance']:,.8g}" for c, w in wallets.items()) + f" (account {account_id})")
-        if not ok:
-            rep.raw("raw wallets", raw_wallets)
-            return rep
+        wallets, account_id = account_wallets(client, account_id)
+        rep.step("wallets", True, ", ".join(f"{c} {w['balance']:,.8g}" for c, w in wallets.items()) + f" (account {account_id})")
     except Exception as exc:
         rep.step("wallets", False, str(exc))
+        try:
+            rep.raw("shape of /ui/api/user", _shape(client.user()), 1500)
+        except Exception as exc2:
+            rep.raw("/ui/api/user failed", str(exc2))
         return rep
 
     prices = {}

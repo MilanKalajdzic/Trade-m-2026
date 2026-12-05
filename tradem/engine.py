@@ -58,25 +58,50 @@ class Account:
         return self.holdings.weights(self.prices)
 
 
-def load_account(client: TradeMClient, account_id: str | None = None) -> Account:
+FULL = {"USD", "BTC", "ETH"}
+
+
+def account_wallets(client: TradeMClient, account_id: str | None = None) -> tuple[dict[str, dict], str | None]:
+    """USD/BTC/ETH wallets of our trading account, and the account id.
+
+    The web app reads them from GET /ui/api/user (accounts[].wallets). GET /ui/api/wallet
+    is only a fallback: on the live platform it answers 400.
+    """
     account_id = account_id or os.environ.get("TRADEM_ACCOUNT_ID") or None
-    wallets = find_wallets(client.wallets(), account_id)
-    if set(wallets) != {"USD", "BTC", "ETH"}:
-        # Fallback: some responses nest wallets inside the user's accounts.
+    problems = []
+    try:
         user = client.user()
-        for acc in (user.get("accounts", []) if isinstance(user, dict) else []):
-            if account_id and acc.get("id") != account_id:
-                continue
-            nested = find_wallets(acc.get("wallets", []))
-            if set(nested) == {"USD", "BTC", "ETH"}:
-                wallets, account_id = nested, acc.get("id")
-                break
-    missing = {"USD", "BTC", "ETH"} - set(wallets)
-    if missing:
-        raise TradeMError(f"could not find your {', '.join(sorted(missing))} wallet(s). "
-                          "Run `python bot.py discover` and look at the wallet list.")
-    if account_id is None:
-        account_id = next((w["accountId"] for w in wallets.values() if w.get("accountId")), None)
+        accounts = [a for a in (user.get("accounts") or [] if isinstance(user, dict) else []) if isinstance(a, dict)]
+        if account_id:
+            accounts = [a for a in accounts if str(a.get("id")) == str(account_id)]
+        complete = [(a, find_wallets(a.get("wallets") or [])) for a in accounts]
+        complete = [(a, w) for a, w in complete if set(w) == FULL]
+        if len(complete) == 1:
+            acc, wallets = complete[0]
+            return wallets, str(acc.get("id")) if acc.get("id") is not None else None
+        if len(complete) > 1:
+            listing = ", ".join(f"{a.get('name')} = {a.get('id')}" for a, _ in complete)
+            raise TradeMError(f"you are in several trading accounts; set TRADEM_ACCOUNT_ID in .env to one of: {listing}")
+        problems.append(f"/ui/api/user lists {len(accounts)} account(s) but none with USD, BTC and ETH wallets")
+    except TradeMError as exc:
+        if "several trading accounts" in str(exc):
+            raise
+        problems.append(str(exc))
+    try:
+        wallets = find_wallets(client.wallets(), account_id)
+        if set(wallets) == FULL:
+            acc_id = account_id or next((w["accountId"] for w in wallets.values() if w.get("accountId")), None)
+            return wallets, acc_id
+        problems.append("/ui/api/wallet has no complete set of wallets")
+    except Exception as exc:
+        problems.append(str(exc))
+    raise TradeMError("could not find your USD, BTC and ETH wallets (" + "; ".join(problems) + "). "
+                      "If the team has no trading account yet, create one in the app (Accounts page), "
+                      "then run `python bot.py discover`.")
+
+
+def load_account(client: TradeMClient, account_id: str | None = None) -> Account:
+    wallets, account_id = account_wallets(client, account_id)
     prices = {c: client.rate(c) for c in COINS}
     debt = {"BTC": 0.0, "ETH": 0.0}
     if account_id:

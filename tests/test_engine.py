@@ -40,9 +40,35 @@ def test_load_account_falls_back_to_user_accounts(monkeypatch):
     assert acc.account_id == "ACC2" and acc.holdings.btc == 5.0
 
 
+class LivePlatformClient(FakeClient):
+    """Wallet route answers 400 like the live platform; accounts come from /ui/api/user."""
+    def wallets(self):
+        from tradem.client import TradeMError
+        raise TradeMError("GET /ui/api/wallet rejected", 400, '{"test":{}}')
+
+
+def nested(acc_id, name="Team"):
+    return {"id": acc_id, "name": name, "wallets": [{k: v for k, v in w.items() if k != "accountId"} for w in WALLETS]}
+
+
+def test_wallets_come_from_the_user_accounts(monkeypatch):
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    acc = engine.load_account(LivePlatformClient([], {"accounts": [nested("A1")]}))
+    assert acc.account_id == "A1" and acc.holdings.usd == 500_000.0
+
+
+def test_several_accounts_need_an_explicit_choice(monkeypatch):
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    client = LivePlatformClient([], {"accounts": [nested("A1", "Practice"), nested("A2", "Competition")]})
+    with pytest.raises(Exception, match="TRADEM_ACCOUNT_ID.*Competition = A2"):
+        engine.load_account(client)
+    monkeypatch.setenv("TRADEM_ACCOUNT_ID", "A2")
+    assert engine.load_account(client).account_id == "A2"
+
+
 def test_load_account_explains_missing_wallets(monkeypatch):
     monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
-    with pytest.raises(Exception, match="discover"):
+    with pytest.raises(Exception, match="create one in the app"):
         engine.load_account(FakeClient(WALLETS[:1]))
 
 

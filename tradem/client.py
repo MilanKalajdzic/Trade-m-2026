@@ -95,7 +95,10 @@ def find_wallets(wallet_list: Any, account_id: str | None = None) -> dict[str, d
             continue
         if account_id and wallet.get("accountId") not in (None, account_id):
             continue
-        code = str(wallet.get("currencyId") or wallet.get("currency") or wallet.get("currencyCode") or "").upper()
+        cur = wallet.get("currencyId") or wallet.get("currency") or wallet.get("currencyCode") or ""
+        if isinstance(cur, dict):   # e.g. {"id": "BTC", "symbol": "btc"}
+            cur = cur.get("id") or cur.get("symbol") or cur.get("code") or ""
+        code = str(cur).upper()
         if code not in ("USD", "BTC", "ETH"):
             continue
         accounts_seen.add(wallet.get("accountId"))
