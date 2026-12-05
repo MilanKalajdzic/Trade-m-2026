@@ -348,9 +348,13 @@ def cmd_loans(args) -> None:
     """Every loan of our account: borrowed, repaid, times, and the balances its transactions left."""
     client = engine.make_client()
     acc = engine.load_account(client)
-    raw = client.loans(acc.account_id)
-    items = raw.get("data", raw) if isinstance(raw, dict) else raw
-    items = items or []
+    raw = client.loans(acc.account_id, limit=100)
+    items = raw
+    if isinstance(raw, dict):
+        print(f"(answer fields: {', '.join(f'{k}={type(v).__name__}' for k, v in raw.items())})")
+        items = raw.get("loans") or raw.get("data") or raw.get("items") or raw.get("rows") or \
+            ([raw] if "id" in raw else [])
+    items = [x for x in (items or []) if isinstance(x, dict)]
     print(f"{len(items)} loan(s) on account {acc.account_id}\n")
     for x in items[-args.last:]:
         print(f"loan {x.get('id')}  {str(x.get('currencyId')).upper()}  borrowed {x.get('amount')}  repaid {x.get('paidAmount')}")

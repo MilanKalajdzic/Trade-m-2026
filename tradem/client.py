@@ -336,9 +336,10 @@ class TradeMClient:
         return self.request("POST", "/ui/api/transactions", json=body)
 
     # ----------------------------------------------------------------- loans
-    def loans(self, account_id: str, status: str | None = None) -> Any:
-        params = {"status": status} if status else None
-        return unwrap(self.request("GET", f"/ui/api/accounts/{account_id}/loans", params=params))
+    def loans(self, account_id: str, status: str | None = None, limit: int | None = None,
+              offset: int | None = None) -> Any:
+        params = {k: v for k, v in (("status", status), ("limit", limit), ("offset", offset)) if v is not None}
+        return unwrap(self.request("GET", f"/ui/api/accounts/{account_id}/loans", params=params or None))
 
     def allowed_loan_value(self, account_id: str, coin: str) -> Any:
         return unwrap(self.request("GET", f"/ui/api/accounts/{account_id}/loans/{coin.lower()}/allowed_value"))
