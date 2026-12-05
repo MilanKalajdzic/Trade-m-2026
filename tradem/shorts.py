@@ -137,11 +137,11 @@ class ShortDesk:
             raise ValueError(f"short is too small: minimum trade is ${MIN_TRADE_USD:.0f}")
         loan_fee = LOAN_FEE * coins * price
         if usd_balance < loan_fee:
-            raise RuntimeError(f"need ${loan_fee:,.2f} USD for the 2% loan fee, have ${usd_balance:,.2f}")
+            raise RuntimeError(f"need ${loan_fee:,.2f} USD for the loan fee, have ${usd_balance:,.2f}")
         allowed = allowed_coins(self.client.allowed_loan_value(self.account_id, coin))
         if allowed is not None and coins > allowed:
             raise RuntimeError(f"platform allows at most {allowed:.8f} {coin} on loan, asked for {coins:.8f}")
-        print(f"  1. borrow {coins:.8f} {coin} (about ${coins * price:,.2f}; 2% fee ${loan_fee:,.2f} from USD)")
+        print(f"  1. borrow {coins:.8f} {coin} (about ${coins * price:,.2f}; loan fee {LOAN_FEE:.1%} = ${loan_fee:,.2f} from USD)")
         print(f"  2. {sell.describe()}")
         if not self.live:
             print("  [dry run] nothing sent. Add --live to do it.")

@@ -112,7 +112,7 @@ def test_open_short_refuses(tmp_path, monkeypatch, kwargs, match):
 
 def test_open_short_needs_usd_for_the_loan_fee(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(RuntimeError, match="2% loan fee"):
+    with pytest.raises(RuntimeError, match="for the loan fee"):
         ShortDesk(FakeLoanClient(), "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=100.0)
 
 
