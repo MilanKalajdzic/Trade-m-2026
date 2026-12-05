@@ -17,6 +17,7 @@ With your trade'm login (.env):
   python bot.py cover       close the open short
   python bot.py watch       advise every 10 minutes; trade with --auto --live
   python bot.py record      only save the full leaderboard history (watch does this too)
+  python bot.py pricecheck  compare the platform's prices with Coinbase for 10 minutes (no trades)
 
 Trading is a dry run unless you pass --live. Create a file named STOP to block all trades.
 """
@@ -322,6 +323,21 @@ def _sleep_recording(seconds: float, recorder) -> None:
         time.sleep(min(60.0, left))
 
 
+def cmd_pricecheck(args) -> None:
+    from tradem import pricecheck
+
+    client = engine.make_client()
+    cb = Coinbase(timeout=5)
+    print(f"Comparing the platform's BTC and ETH prices with Coinbase every {args.interval:g}s for {args.minutes:g} min.")
+    print("No trades. Deviations beyond 0.3% are printed as they happen.\n")
+    samples = pricecheck.run(client, cb.spot, args.minutes, args.interval, path=os.path.join(LOG_DIR, "price_check.csv"))
+    print()
+    if samples:
+        for line in pricecheck.describe(pricecheck.summarize(samples)):
+            print(line)
+        print(f"\nAll samples saved to {os.path.join(LOG_DIR, 'price_check.csv')}.")
+
+
 def cmd_record(args) -> None:
     from tradem.history import RankingRecorder
 
@@ -343,17 +359,29 @@ def cmd_advise(args) -> None:
     _print_advice(acc.value, advice, k, horizon, ctx)
 
 
-def _executor(client, acc, args) -> Executor:
+def _guard(client, args):
+    """Waits out platform price spikes before each trade (the platform ignores our price limit)."""
+    if getattr(args, "no_guard", False):
+        return None
+    from tradem.execution import PriceGuard
+    cb = Coinbase(timeout=5)
+    return PriceGuard(client, cb.spot, max_dev=getattr(args, "max_dev", 0.003))
+
+
+def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
     def usd_balance() -> float:
         return engine.load_account(client).holdings.usd
     return Executor(client, acc.wallets, live=args.live, max_trades_per_day=args.max_trades,
-                    log_path=os.path.join(LOG_DIR, "trades.csv"), usd_balance=usd_balance)
+                    log_path=os.path.join(LOG_DIR, "trades.csv"), usd_balance=usd_balance,
+                    guard=_guard(client, args), max_chunk_usd=getattr(args, "chunk", 100_000.0),
+                    on_bad_fill=(lambda msg: alerter.send(msg)) if alerter else None)
 
 
 def _desk(client, acc, args) -> ShortDesk:
     if not acc.account_id:
         raise RuntimeError("no account id: set TRADEM_ACCOUNT_ID")
-    return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"))
+    return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"),
+                     guard=_guard(client, args))
 
 
 def _confirm(args, what: str) -> bool:
@@ -398,7 +426,9 @@ def cmd_cover(args) -> None:
 def _execute(client, acc, action, args, alerter: Alerter) -> None:
     mode = "" if args.live else "[dry run] "
     if action.kind in ("cover", "cover_then_rebalance"):
-        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage)
+        # Before midnight we buy back even into a price spike: 10% interest costs more.
+        _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth},
+                                       slippage=args.slippage, force=action.kind == "cover")
         alerter.send(f"{mode}Closed the short: {action.reason}")
         if action.kind == "cover":
             return
@@ -408,14 +438,14 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
         orders = plan_rebalance(acc.holdings, acc.prices, target.w_btc, target.w_eth, band=args.band, slippage=args.slippage)
         if orders:
             print(f"Rebalancing to {target.name}:")
-            _executor(client, acc, args).execute(orders)
+            _executor(client, acc, args, alerter).execute(orders)
             alerter.send(f"{mode}Moved to {target.name}: {action.reason}")
     elif action.kind == "open_short":
         crypto_usd = acc.holdings.btc * acc.prices["BTC"] + acc.holdings.eth * acc.prices["ETH"]
         if crypto_usd >= MIN_TRADE_USD:
             print("Selling longs first:")
-            _executor(client, acc, args).execute(plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0,
-                                                                slippage=args.slippage))
+            _executor(client, acc, args, alerter).execute(plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0,
+                                                                         slippage=args.slippage))
             acc = engine.load_account(client)
         coin = "BTC" if target.w_btc < 0 else "ETH"
         size = -(target.w_btc if coin == "BTC" else target.w_eth)
@@ -516,6 +546,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--band", type=float, default=0.02, help="skip changes smaller than this weight (default 0.02)")
         sp.add_argument("--slippage", type=float, default=0.005, help="max price move accepted (default 0.5%%)")
         sp.add_argument("--max-trades", type=int, default=12, help="daily live trade budget")
+        sp.add_argument("--max-dev", type=float, default=0.003,
+                        help="only trade when the platform price is within this of Coinbase (default 0.003)")
+        sp.add_argument("--no-guard", action="store_true", help="do not wait out platform price spikes")
+        sp.add_argument("--chunk", type=float, default=100_000.0, help="split orders above this USD size (default 100000)")
 
     d = add("demo", help="field + advice on a fake leaderboard (no login)")
     advice_args(d)
@@ -539,6 +573,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.set_defaults(fn=cmd_selftest)
 
     add("record", help="save the full leaderboard every 10 minutes (watch does this too)").set_defaults(fn=cmd_record)
+    pc = add("pricecheck", help="compare the platform's prices with Coinbase for a few minutes (no trades)")
+    pc.add_argument("--minutes", type=float, default=10.0, help="how long (default 10)")
+    pc.add_argument("--interval", type=float, default=5.0, help="seconds between samples (default 5)")
+    pc.set_defaults(fn=cmd_pricecheck)
     add("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
     add("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)
 

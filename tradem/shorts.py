@@ -113,6 +113,7 @@ class ShortDesk:
     live: bool = False
     kill_switch: str = "STOP"
     log_path: str = "logs/trades.csv"
+    guard: Any = None     # PriceGuard: do not sell into a low spike or buy into a high one
 
     def _check_kill_switch(self) -> None:
         if os.path.exists(self.kill_switch):
@@ -144,6 +145,8 @@ class ShortDesk:
             print("  [dry run] nothing sent. Add --live to do it.")
             append_trade_log(self.log_path, "DRY", "LOAN", coin, coins, coins * price, 0.0, "skipped")
             return
+        if self.guard is not None and not self.guard.wait(coin, "SELL"):
+            raise RuntimeError(f"{coin} platform price is below the market; not opening the short now")
         try:
             res = self.client.create_loan(self.account_id, coins, coin)
         except Exception as exc:
@@ -159,8 +162,13 @@ class ShortDesk:
         append_trade_log(self.log_path, "LIVE", "SELL", coin, coins, sell.usd_notional, sell.min_rate, "ok", str(res))
         print("  [live] short is open.")
 
-    def close(self, prices: dict[str, float], coin_balances: dict[str, float], *, slippage: float = 0.005) -> bool:
-        """Buy back what is owed and repay. Returns False if there was no open loan."""
+    def close(self, prices: dict[str, float], coin_balances: dict[str, float], *, slippage: float = 0.005,
+              force: bool = False) -> bool:
+        """Buy back what is owed and repay. Returns False if there was no open loan.
+
+        force: buy back even if the platform price stays spiked (used before midnight, when
+        10% interest is worse than a 1% spike).
+        """
         self._check_kill_switch()
         loan = active_loan(self.loans())
         if loan is None:
@@ -174,6 +182,10 @@ class ShortDesk:
         if not self.live:
             print("  [dry run] nothing sent. Add --live to do it.")
             return True
+        if buy and self.guard is not None and not self.guard.wait(loan.coin, "BUY"):
+            if not force:
+                raise RuntimeError(f"{loan.coin} platform price is spiked above the market; try cover again shortly")
+            print("  Price still spiked, but buying back anyway: midnight interest would cost more.")
         if buy:
             try:
                 res = self.client.create_transaction(self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],

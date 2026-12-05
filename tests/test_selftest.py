@@ -84,7 +84,8 @@ class FakePlatform:
 
 def run(platform, tmp_path, monkeypatch, **kw):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("tradem.selftest._coinbase_spot", lambda coin: float("nan"))   # stay offline
+    prices = kw.pop("market", None) or platform.prices
+    monkeypatch.setattr("tradem.selftest._coinbase_spot", lambda coin: prices[coin])   # offline "Coinbase"
     monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
     lines = []
     rep = run_selftest(platform, out=lines.append, **kw)
@@ -102,14 +103,21 @@ def test_live_trade_measures_the_fee(tmp_path, monkeypatch):
     p = FakePlatform(fee=0.0025)
     rep, text = run(p, tmp_path, monkeypatch, live=True)
     assert rep.all_ok, text
-    assert "0.250% per trade on average over 4 trades" in text
+    assert "typical 0.25" in text and "per trade vs the real market" in text and "0 spike fill(s)" in text
     assert p.bal["BTC"] < 1e-4                          # only rounding dust is left
     assert 999_985 < p.bal["USD"] < 1_000_000           # four 0.25% fees on $1,000
 
 
 def test_lower_real_fee_is_reported(tmp_path, monkeypatch):
     rep, text = run(FakePlatform(fee=0.0008), tmp_path, monkeypatch, live=True)
-    assert "0.080% per trade" in text and "TRADEM_FEE=0.0008" in text
+    assert "typical 0.080% per trade" in text and "TRADEM_FEE=0.0015" in text
+
+
+def test_spike_fills_are_flagged(tmp_path, monkeypatch):
+    p = FakePlatform(fee=0.0008)
+    market = {"BTC": p.prices["BTC"] / 1.011, "ETH": p.prices["ETH"]}   # platform 1.1% above the market
+    rep, text = run(p, tmp_path, monkeypatch, live=True, market=market)
+    assert "<- SPIKE" in text and "2 spike fill(s)" in text
 
 
 def test_hidden_fee_is_caught(tmp_path, monkeypatch):

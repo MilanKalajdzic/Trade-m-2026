@@ -86,3 +86,25 @@ What we learned building it:
   +-6 points. Trust the overall numbers, not the downtrend split.
 - **Caveat:** the field is our assumption, and ties at $1M count in our favor here. Ask the
   organizers how ties are ranked.
+
+## 5. How the platform executes trades (live tests, Dec 5)
+
+Tests on the practice platform with `python bot.py selftest --live` (practice balances do not
+carry over to the competition):
+
+- **Normal fills cost 0.04% to 0.10%** against Coinbase (6 of 8 test trades), far below the
+  0.25% the app shows. Example: platform price $44,788.26, buy filled at $44,833.05 (+0.10%),
+  sell at $44,754.10 (-0.08%).
+- **The platform's price sometimes spikes about 1% above the market.** Two buys filled at
+  $45,242 and $45,312 while BTC on Coinbase traded between $44,715 and $44,835 in that minute.
+  Earlier a sell filled at $45,045, about 0.8% above the market (good for us that time). All
+  spikes seen so far were upward: bad for buys, good for sells.
+- **The exchangeRate limit is ignored.** Those bad buys were 1.1% worse than the limit we sent
+  and still executed. The bot therefore checks the price itself before trading (PriceGuard).
+- **Amounts are rounded down** to 0.00001 BTC and 0.0001 ETH.
+- **The leaderboard history API only returns the top 5 teams**, so the bot records the full
+  leaderboard itself.
+- **Loans need a lowercase currency** (`eth`): uppercase made the platform compute a maximum loan
+  of 0. The allowed loan is about 100% of the portfolio value.
+
+`python bot.py pricecheck` measures how often and how long the spikes last.

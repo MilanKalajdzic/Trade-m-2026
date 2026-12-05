@@ -148,3 +148,9 @@ def test_iso_utc_matches_javascript_format():
     from datetime import datetime, timedelta, timezone
     dt = datetime(2026, 12, 7, 1, 2, 3, 456789, tzinfo=timezone(timedelta(hours=1)))
     assert iso_utc(dt) == "2026-12-07T00:02:03.456Z"
+
+
+def test_loans_use_lowercase_currency_like_the_web_app():
+    client, session, _ = make(base_handler(lambda m, u, k: FakeResponse(200, {"ok": True})))
+    client.create_loan("ACC", 0.0141, "ETH")
+    assert session.api_calls()[0][2]["json"] == {"amount": 0.0141, "currencyId": "eth"}

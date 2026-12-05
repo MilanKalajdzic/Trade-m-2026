@@ -4,7 +4,8 @@ Safety rules:
 - Dry run by default. Nothing is sent unless live=True.
 - A file named STOP in the working folder blocks all trading (kill switch).
 - A daily trade budget stops a buggy loop from burning fees.
-- Every trade carries a worst acceptable rate, so a sudden price jump cancels it.
+- Every trade waits out platform price spikes (PriceGuard), and big orders are split.
+  (The exchangeRate limit we send is ignored by the platform, so it is not a protection.)
 - Long only. Shorts need a loan, which you do by hand until you have tested it.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .config import COINS, FEE, MIN_COIN, MIN_TRADE_USD, floor_coin
+from .execution import fill_cost, fill_price, split_amounts
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +151,9 @@ class Executor:
     max_trades_per_day: int = 12
     log_path: str = "logs/trades.csv"
     usd_balance: Callable[[], float] | None = None   # live USD balance, to cap buys
+    guard: Any = None                 # PriceGuard: wait out platform price spikes before each chunk
+    max_chunk_usd: float = 100_000.0  # split bigger orders so a spike can only hit one chunk
+    on_bad_fill: Callable[[str], None] | None = None
     _today: str = field(default="", init=False)
     _count: int = field(default=0, init=False)
 
@@ -176,7 +181,7 @@ class Executor:
         for order in orders:
             source, dest = ("USD", order.coin) if order.side == "BUY" else (order.coin, "USD")
             if not self.live:
-                print(f"  [dry run] {order.describe()}  (min rate {order.min_rate:.8g})")
+                print(f"  [dry run] {order.describe()}")
                 self._log(order, "DRY", "skipped")
                 results.append(None)
                 continue
@@ -187,14 +192,34 @@ class Executor:
                 if amount < MIN_TRADE_USD:
                     self._log(order, "LIVE", "skipped", "not enough USD")
                     continue
-            try:
-                res = self.client.create_transaction(self.wallets[source]["id"], self.wallets[dest]["id"], amount, order.min_rate)
-            except Exception as exc:
-                self._log(order, "LIVE", "error", str(exc))
-                log.error("trade failed, stopping the remaining orders: %s", exc)
-                raise
+            price = order.usd_notional / order.amount_from_source if order.side == "SELL" else 1.0
+            chunks = split_amounts(order.side, order.coin, amount, price, self.max_chunk_usd)
+            for k, chunk in enumerate(chunks, 1):
+                label = f" (chunk {k}/{len(chunks)})" if len(chunks) > 1 else ""
+                if self.guard is not None and not self.guard.wait(order.coin, order.side):
+                    self._log(order, "LIVE", "skipped", f"platform price spiked{label}")
+                    raise RuntimeError(f"{order.coin} platform price stayed away from the market; stopped{label}")
+                try:
+                    res = self.client.create_transaction(self.wallets[source]["id"], self.wallets[dest]["id"], chunk, order.min_rate)
+                except Exception as exc:
+                    self._log(order, "LIVE", "error", str(exc))
+                    log.error("trade failed, stopping the remaining orders: %s", exc)
+                    raise
+                detail = str(res)
+                fill = fill_price(res, order.side)
+                if fill and self.guard is not None and self.guard.reference is not None:
+                    try:
+                        cost = fill_cost(order.side, fill, float(self.guard.reference(order.coin)))
+                        detail = f"fill {fill:.2f}, cost vs market {cost:+.3%} | " + detail
+                        if cost > 0.005:
+                            msg = f"bad fill: {order.side} {order.coin} at ${fill:,.2f}, {cost:+.2%} vs market{label}"
+                            print("  !! " + msg)
+                            if self.on_bad_fill:
+                                self.on_bad_fill(msg)
+                    except Exception:
+                        pass
+                self._log(order, "LIVE", "ok", detail)
+                print(f"  [live] {order.describe()}{label}" + (f" -> filled at ${fill:,.2f}" if fill else " -> done"))
+                results.append(res)
             self._count += 1
-            self._log(order, "LIVE", "ok", str(res))
-            print(f"  [live] {order.describe()}  -> done")
-            results.append(res)
         return results

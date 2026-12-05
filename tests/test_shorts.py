@@ -126,3 +126,32 @@ def test_close_without_loan_does_nothing(tmp_path, monkeypatch):
     client = FakeLoanClient()
     assert not ShortDesk(client, "ACC", WALLETS, live=True).close({"BTC": 1.0, "ETH": 1.0}, {})
     assert client.calls == []
+
+
+class SpikeGuard:
+    reference = None
+
+    def __init__(self, ok):
+        self.ok = ok
+
+    def wait(self, coin, side):
+        return self.ok
+
+
+def test_short_is_not_opened_into_a_spike(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = FakeLoanClient()
+    with pytest.raises(RuntimeError, match="below the market"):
+        ShortDesk(client, "ACC", WALLETS, live=True, guard=SpikeGuard(False)).open("ETH", 100_000, 2_000.0, 1_000_000)
+    assert client.calls == []
+
+
+def test_cover_waits_for_spikes_unless_forced(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    prices, coins = {"BTC": 50_000.0, "ETH": 2_000.0}, {"BTC": 0.0, "ETH": 0.0}
+    client = FakeLoanClient(loans=RAW_LOANS)
+    with pytest.raises(RuntimeError, match="try cover again"):
+        ShortDesk(client, "ACC", WALLETS, live=True, guard=SpikeGuard(False)).close(prices, coins)
+    assert client.calls == []
+    assert ShortDesk(client, "ACC", WALLETS, live=True, guard=SpikeGuard(False)).close(prices, coins, force=True)
+    assert client.calls[-1] == ("repay", "L1")

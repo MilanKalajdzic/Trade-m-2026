@@ -345,7 +345,9 @@ class TradeMClient:
 
     def create_loan(self, account_id: str, amount: float, coin: str) -> Any:
         """Borrow BTC or ETH. Costs a 2% fee in USD up front plus daily interest at 00:00."""
-        return self.request("POST", f"/ui/api/accounts/{account_id}/loans", json={"amount": float(amount), "currencyId": coin.upper()})
+        # Lowercase, like the web app (createLoan(..., currency.toLowerCase())). Uppercase made
+        # the platform compute a maximum loan of 0.
+        return self.request("POST", f"/ui/api/accounts/{account_id}/loans", json={"amount": float(amount), "currencyId": coin.lower()})
 
     def pay_off_loan(self, account_id: str, loan_id: str) -> Any:
         return self.request("PATCH", f"/ui/api/accounts/{account_id}/loans", params={"loanId": loan_id})

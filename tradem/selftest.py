@@ -10,12 +10,14 @@ The trade test costs a few dollars of virtual money in fees (about $0.45 for the
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .config import FEE, LOAN_FEE, floor_coin
+from .execution import fill_cost, tx_detail as _tx_detail
 from .executor import append_trade_log, min_rate
 from .shorts import ShortDesk, active_loan, parse_loans
 
@@ -52,19 +54,6 @@ def _shape(x: Any, depth: int = 0) -> Any:
     if isinstance(x, list):
         return [_shape(x[0], depth + 1), f"({len(x)} items)"] if x else []
     return type(x).__name__
-
-
-def _tx_detail(resp: Any) -> dict:
-    """Find the transaction attributes in a trade response, whatever its wrapping."""
-    node = resp
-    for key in ("transaction", "data"):
-        if isinstance(node, dict) and key in node:
-            node = node[key]
-    if isinstance(node, list) and node:
-        node = node[0]
-    if isinstance(node, dict) and "attributes" in node:
-        node = node["attributes"]
-    return node if isinstance(node, dict) else {}
 
 
 def _coinbase_spot(coin: str) -> float:
@@ -164,9 +153,21 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
         return rep
     start_bal = _balances(client, account_id)
     usd_id, btc_id = start_bal["USD"]["id"], start_bal["BTC"]["id"]
-    costs: list[float] = []
+    costs: list[float] = []        # vs the platform's own price just before
+    market_costs: list[float] = []  # vs Coinbase just before (the real market)
     spent = received = 0.0
     held = 0.0
+
+    def measure(side: str, fill: float, platform: float, market: float, label: str, ok: bool, extra: str) -> None:
+        c = fill_cost(side, fill, platform)
+        costs.append(c)
+        m = fill_cost(side, fill, market) if market == market else float("nan")
+        if m == m:
+            market_costs.append(m)
+        flag = "  <- SPIKE" if m == m and m > 0.005 else ""
+        rep.step(label, ok, f"platform ${platform:,.2f}, Coinbase ${market:,.2f}, filled ${fill:,.2f}: "
+                            f"cost {m:+.3%} vs market ({c:+.3%} vs platform), {extra}{flag}")
+
     try:
         for i in range(rounds):
             pb, cbp = client.rate("BTC"), _coinbase_spot("BTC")
@@ -178,13 +179,10 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
             held += got
             spent += trade_usd
             append_trade_log(log_path, "LIVE", "BUY", "BTC", trade_usd, trade_usd, min_rate("BUY", pb), "ok", "selftest")
-            cost = fill / pb - 1.0
-            costs.append(cost)
-            rep.step(f"buy ${trade_usd:,.0f} of BTC ({i + 1}/{rounds})", got > 0,
-                     f"platform ${pb:,.2f}, Coinbase ${cbp:,.2f}, filled at ${fill:,.2f}: cost {cost:+.3%}, got {got} BTC")
+            measure("BUY", fill, pb, cbp, f"buy ${trade_usd:,.0f} of BTC ({i + 1}/{rounds})", got > 0, f"got {got} BTC")
             if i == 0:
-                rep.raw("trade response", resp, 500)
-            pb2 = client.rate("BTC")
+                rep.raw("trade response", resp, 400)
+            pb2, cbp2 = client.rate("BTC"), _coinbase_spot("BTC")
             amount = floor_coin("BTC", got)
             resp = client.create_transaction(btc_id, usd_id, amount, min_rate("SELL", pb2))
             tx = _tx_detail(resp)
@@ -194,28 +192,29 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
             held -= amount
             received += back
             append_trade_log(log_path, "LIVE", "SELL", "BTC", amount, back, min_rate("SELL", pb2), "ok", "selftest")
-            cost = 1.0 - fill / pb2
-            costs.append(cost)
-            rep.step(f"sell it back ({i + 1}/{rounds})", back > 0,
-                     f"platform ${pb2:,.2f}, filled at ${fill:,.2f}: cost {cost:+.3%}, got ${back:,.2f}")
+            measure("SELL", fill, pb2, cbp2, f"sell it back ({i + 1}/{rounds})", back > 0, f"got ${back:,.2f}")
     except Exception as exc:
         rep.step("live trade test", False, f"{exc}. Check the app: we may still hold {held:.5f} BTC from the test.")
         return rep
     after = _balances(client, account_id)
-    avg = sum(costs) / len(costs)
     total = start_bal["USD"]["balance"] - after["USD"]["balance"]
     unexplained = (start_bal["USD"]["balance"] - spent + received) - after["USD"]["balance"]
-    rep.step("measured trading cost", True,
-             f"{avg:.3%} per trade on average over {len(costs)} trades (the bot assumes {FEE:.2%}); "
-             f"test cost ${total:,.2f}")
+    if market_costs:
+        normal = sorted(market_costs)[len(market_costs) // 2]
+        spikes = sum(c > 0.005 for c in market_costs)
+        rep.step("measured trading cost", True,
+                 f"typical {normal:.3%} per trade vs the real market (median of {len(market_costs)}); "
+                 f"{spikes} spike fill(s) worse than 0.5%; test cost ${total:,.2f}")
+        suggestion = math.ceil((max(normal, 0.0) + 0.0005) * 2000) / 2000
+        out(f"       -> The bot assumes {FEE:.2%}. With the price guard on (it avoids most spikes), a fair "
+            f"setting is TRADEM_FEE={suggestion:.4f} in .env (typical cost plus a margin).")
+    else:
+        avg = sum(costs) / len(costs)
+        rep.step("measured trading cost", True, f"{avg:.3%} per trade vs the platform price (Coinbase unavailable); "
+                                                f"test cost ${total:,.2f}")
     rep.step("no hidden fees", abs(unexplained) < 0.02,
              "USD balance matches the trades" if abs(unexplained) < 0.02 else
              f"USD is ${unexplained:,.2f} lower than the trades explain: a separate fee may be charged")
-    if avg < FEE * 0.6:
-        out(f"       -> Real cost looks lower than {FEE:.2%}. Ask the organizers; if confirmed, put "
-            f"TRADEM_FEE={max(avg, 0.0):.4f} in .env so the optimizer trades with the right cost.")
-    elif avg > FEE * 1.4:
-        out(f"       -> Real cost looks higher than {FEE:.2%}: put TRADEM_FEE={avg:.4f} in .env.")
 
     if not short:
         out("\nLive trade test done. Run with --live --short to test a $20 short.")

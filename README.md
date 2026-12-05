@@ -19,7 +19,8 @@ finals, top 3 win).
 | `tradem/shorts.py` | Short selling through loans: open, cover, and the midnight guard. |
 | `tradem/autopilot.py` | The decision rules `watch` follows (tested on their own). |
 | `tradem/backtest.py` | Replays 285 historical rounds against a simulated field of 59 teams. |
-| `tradem/executor.py` | Turns target weights into trades: dry run by default, slippage limit, kill switch, daily budget. |
+| `tradem/executor.py` | Turns target weights into trades: dry run by default, price guard, order splitting, kill switch, daily budget. |
+| `tradem/execution.py` | Price guard: waits out the platform's price spikes before each trade, reads real fill prices. |
 | `tradem/client.py` | API client for the live platform (same routes as its web app). |
 | `tradem/alerts.py` | Discord alerts. |
 | `bot.py` | The command line tool. |
@@ -76,6 +77,7 @@ With your login:
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
 | `python bot.py watch` | Runs `advise` every 10 minutes, records the full leaderboard, logs it, sends Discord alerts. |
 | `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
+| `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
 | `python bot.py watch --auto --live` | Also trades when the best position beats holding by 5+ points. |
 
 Options for `advise`, `watch` and `demo`:
@@ -101,7 +103,11 @@ so start `watch` (or `record`) before the round begins and keep it running on on
 - **Midnight guard:** with `--auto` (or `--auto-cover`), `watch` closes any short 20 minutes
   before 00:00 Polish time, waking up early to do it. Without it, it sends a Discord warning.
 - **Daily budget:** at most 12 live trades a day unless you pass `--max-trades`.
-- **Slippage limit:** every order has a worst acceptable rate (0.5% away by default).
+- **Price guard:** the platform ignores the price limit we send, and its price sometimes jumps
+  about 1% above the real market for a few seconds. Before every trade (and every $100k chunk of
+  a big one) the bot compares the platform's price with Coinbase and waits, up to 3 minutes, until
+  it is within 0.3%. After each fill it compares the fill with Coinbase and warns about bad fills.
+  Options: `--max-dev 0.003`, `--chunk 100000`, `--no-guard`.
 - **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids
   and are git-ignored.
 

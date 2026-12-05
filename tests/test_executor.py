@@ -76,7 +76,7 @@ def test_live_sends_to_the_right_wallets(tmp_path, monkeypatch):
     client = SpyClient()
     eth = 1_000_000 / 2450
     orders = plan_rebalance(Holdings(0, 0, eth), PRICES, 1, 0)
-    Executor(client, WALLETS, live=True).execute(orders)
+    Executor(client, WALLETS, live=True, max_chunk_usd=1e12).execute(orders)
     assert [(s, d) for s, d, _, _ in client.sent] == [("W_ETH", "W_USD"), ("W_USD", "W_BTC")]
 
 
@@ -84,7 +84,7 @@ def test_live_buy_is_capped_by_the_real_usd_balance(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     client = SpyClient()
     orders = plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1)
-    Executor(client, WALLETS, live=True, usd_balance=lambda: 900_000.0).execute(orders)
+    Executor(client, WALLETS, live=True, usd_balance=lambda: 900_000.0, max_chunk_usd=1e12).execute(orders)
     assert client.sent[0][2] == pytest.approx(899_100.0)
 
 
@@ -100,7 +100,7 @@ def test_kill_switch_blocks_everything(tmp_path, monkeypatch):
 def test_daily_trade_budget(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     client = SpyClient()
-    ex = Executor(client, WALLETS, live=True, max_trades_per_day=1)
+    ex = Executor(client, WALLETS, live=True, max_trades_per_day=1, max_chunk_usd=1e12)
     ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
     with pytest.raises(RuntimeError, match="budget"):
         ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 1, 0))
@@ -112,3 +112,38 @@ def test_sell_amounts_respect_the_platform_steps():
     orders = plan_rebalance(h, PRICES, 0.0, 0.0)
     amounts = {o.coin: o.amount_from_source for o in orders}
     assert amounts == {"BTC": 1.23456, "ETH": 3.9876}
+
+
+def test_big_orders_are_split_but_count_as_one_trade(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    ex = Executor(client, WALLETS, live=True, max_chunk_usd=100_000)
+    ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
+    amounts = [a for _, _, a, _ in client.sent]
+    assert len(amounts) == 10 and sum(amounts) == pytest.approx(1_000_000) and max(amounts) <= 100_000
+    assert ex.trades_today() == 1
+
+
+class Guard:
+    def __init__(self, ok):
+        self.ok, self.reference, self.calls = ok, (lambda coin: 2450.0), 0
+
+    def wait(self, coin, side):
+        self.calls += 1
+        return self.ok
+
+
+def test_guard_blocks_trading_into_a_spike(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = SpyClient()
+    with pytest.raises(RuntimeError, match="stayed away from the market"):
+        Executor(client, WALLETS, live=True, guard=Guard(False)).execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
+    assert client.sent == []
+
+
+def test_guard_checks_every_chunk(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    guard = Guard(True)
+    Executor(SpyClient(), WALLETS, live=True, guard=guard, max_chunk_usd=250_000).execute(
+        plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 0, 1))
+    assert guard.calls == 4

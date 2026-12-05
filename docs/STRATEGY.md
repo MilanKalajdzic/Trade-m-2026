@@ -12,7 +12,12 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 
 ## Facts from the platform code (not in the rules)
 
-- **Fee: 0.25% per trade**, so 0.5% to get in and back out. Minimum trade $5.
+- **Fee:** the app says 0.25% per trade. In live tests (Dec 5) normal fills cost only 0.04% to
+  0.10% against the real market. Minimum trade $5; BTC trades in steps of 0.00001, ETH of 0.0001.
+- **Price spikes:** the platform's price sometimes jumps about 1% above the real market for a few
+  seconds, and it ignores our price limit. Two of our test buys filled 1.1% too high. The bot's
+  price guard compares with Coinbase before every trade and waits until the price is normal.
+  Spikes also hit the 10-minute valuations: a spike at a snapshot moves every long team's value.
 - **Loans let us short:** borrow BTC or ETH, sell it, buy it back later. 2% fee up front and
   10% interest at every 00:00 (Polish time). One loan at a time.
 - **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
@@ -108,5 +113,7 @@ The optimizer adds this volatility automatically when an event falls before the 
 6. Does everyone restart at $1M in the finals?
 7. Is the 2023 API in the GitHub repo still supported, and what are the rate limits?
 8. Can we convert BTC to ETH directly (one fee instead of two)?
-9. If the platform's price lags real exchanges, is trading on that lag allowed? Do not do it
+9. Is the platform's price feed known to jump about 1% above the market at times? Which price
+   is used for the final valuation?
+10. If the platform's price lags real exchanges, is trading on that lag allowed? Do not do it
    without a clear yes: the commission's decisions are final.
