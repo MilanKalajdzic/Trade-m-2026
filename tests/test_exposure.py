@@ -108,3 +108,33 @@ def test_sorted_by_value():
     est = estimate_exposures(parse_timeline(timeline), btc, eth)
     values = [e.value for e in est]
     assert values == sorted(values, reverse=True)
+
+
+def test_platform_price_spikes_at_snapshots_are_filtered_out():
+    """Snapshot 20 is valued with the platform price 1.05% above the market (as seen live)."""
+    rng = np.random.default_rng(4)
+    T = 37
+    cov = np.array([[1.0, 0.85], [0.85, 1.0]]) * 0.003 ** 2
+    r = rng.multivariate_normal([0, 0], cov, size=T - 1)
+    btc = 44_800 * np.concatenate([[1], np.cumprod(1 + r[:, 0])])
+    eth = 1_410 * np.concatenate([[1], np.cumprod(1 + r[:, 1])])
+    teams = {f"long{i}": (1.0, 0.0) for i in range(4)} | {f"eth{i}": (0.0, 1.0) for i in range(3)} | \
+            {f"half{i}": (0.25, 0.25) for i in range(2)} | {f"idle{i}": (0.0, 0.0) for i in range(3)}
+    timeline = []
+    for t in range(T):
+        snap = []
+        for name, (wb, we) in teams.items():
+            v = 1_000_000 * (1 + wb * (btc[t] / btc[0] - 1) + we * (eth[t] / eth[0] - 1))
+            if t == 20:
+                v *= 1 + 0.0105 * (wb + we)          # spiked valuation
+            snap.append({"id": name, "name": name, "latestBaseCurrencyBalance": v})
+        timeline.append({"createdAt": f"{np.datetime64(1_765_000_000 + 600 * t, 's')}Z", "snapshot": snap})
+    panel = parse_timeline(timeline)
+    from tradem.exposure import spiked_intervals
+    first = estimate_exposures(panel, btc, eth, spike_filter=False)
+    flags = spiked_intervals(panel, btc[1:] / btc[:-1] - 1, eth[1:] / eth[:-1] - 1, first)
+    assert list(np.flatnonzero(flags)) == [19, 20]
+    est = {e.team_id: e for e in estimate_exposures(panel, btc, eth)}
+    for name, (wb, we) in teams.items():
+        assert abs(est[name].total - (wb + we)) < 0.03, (name, est[name].total)
+        assert est[name].changes == 0, name                # a spike is not a trade

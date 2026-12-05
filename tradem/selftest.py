@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from .config import FEE, LOAN_FEE, floor_coin
+from .config import FEE, floor_coin
 from .execution import fill_cost, tx_detail as _tx_detail
 from .executor import append_trade_log, min_rate
 from .shorts import ShortDesk, active_loan, parse_loans
@@ -229,9 +229,16 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
         loans = parse_loans(client.loans(account_id))
         loan = active_loan(loans)
         now_b = _balances(client, account_id)
+        usd_change = now_b["USD"]["balance"] - usd_before
+        typical = sorted(market_costs)[len(market_costs) // 2] if market_costs else 0.001
+        sold = loan.amount if loan else 0.0
+        loan_fee_paid = sold * pe * (1 - typical) - usd_change
         rep.step("open $20 ETH short", loan is not None,
-                 f"loan {loan.id if loan else '?'} owes {loan.remaining if loan else 0:.8f} ETH; USD change "
-                 f"${now_b['USD']['balance'] - usd_before:+.2f} (expected about +$19.55 = sale minus 2% fee)")
+                 f"loan {loan.id if loan else '?'} owes {loan.remaining if loan else 0:.8f} ETH; USD {usd_change:+.2f}; "
+                 f"loan fee charged about ${loan_fee_paid:.2f} (2% would be ${0.02 * sold * pe:.2f})")
+        if loan and abs(loan_fee_paid) < 0.25 * 0.02 * sold * pe:
+            out("       -> No loan fee seen. If the organizers confirm, TRADEM_LOAN_FEE=0 in .env makes the "
+                "optimizer price shorts correctly.")
         if loan:
             rep.raw("loan object", loan.raw, 500)
     except Exception as exc:
@@ -243,10 +250,11 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
                             {"BTC": now_b["BTC"]["balance"], "ETH": now_b["ETH"]["balance"]})
         still = active_loan(parse_loans(client.loans(account_id)))
         final = _balances(client, account_id)
+        leftover = final["ETH"]["balance"] - after["ETH"]["balance"]
+        cost = usd_before - final["USD"]["balance"] - leftover * client.rate("ETH")
         rep.step("close the short", closed and still is None,
-                 f"loan closed: {still is None}; leftover ETH {final['ETH']['balance'] - after['ETH']['balance']:+.8f}; "
-                 f"total short test cost ${usd_before - final['USD']['balance']:.2f} "
-                 f"(2% loan fee alone is ${LOAN_FEE * 20:.2f})")
+                 f"loan closed: {still is None}; leftover {leftover:+.4f} ETH (we buy one step extra); "
+                 f"real cost of the short test ${cost:.2f}")
     except Exception as exc:
         rep.step("close the short", False, f"{exc}. Repay the loan in the app if it is still open.")
     return rep

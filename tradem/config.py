@@ -47,8 +47,12 @@ def floor_coin(coin: str, amount: float) -> float:
 def ceil_coin(coin: str, amount: float) -> float:
     k = 10 ** STEP_DECIMALS[coin]
     return math.ceil(amount * k - 1e-9) / k
+
+
 START_VALUE = 1_000_000.0
-LOAN_FEE = 0.02               # 2% provision fee, paid in USD when a loan is disbursed
+# The web app shows a 2% loan fee, but a live test (Dec 5) found none charged. Kept at 2% until
+# the organizers confirm; set TRADEM_LOAN_FEE=0 in .env if they do.
+LOAN_FEE = float(os.environ.get("TRADEM_LOAN_FEE", "0.02"))
 LOAN_DAILY_INTEREST = 0.10    # ASSUMPTION: 10% per day, charged at 00:00 (admin panel text)
 VALUATION_INTERVAL_MIN = 10   # the platform snapshots every portfolio every 10 minutes
 

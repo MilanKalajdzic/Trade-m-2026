@@ -107,4 +107,20 @@ carry over to the competition):
 - **Loans need a lowercase currency** (`eth`): uppercase made the platform compute a maximum loan
   of 0. The allowed loan is about 100% of the portfolio value.
 
-`python bot.py pricecheck` measures how often and how long the spikes last.
+**Price check (10 minutes, a sample every 5 seconds):** the platform was more than 0.3% away from
+Coinbase 15% of the time for BTC (16 spikes) and 11% for ETH (10 spikes). Every spike was about
+**+1.0% to +1.1% above the market, never below**, and each lasted less than one 5-second sample.
+The median difference was +0.00%. It looks like a second price source with a steady premium.
+
+What follows from it:
+- An unguarded buy has about a 13% chance of paying 1% extra. The price guard checks right before
+  each trade; a spike then has to start in the second before the fill, which we estimate at 1-2%.
+- About 13% of valuation snapshots catch a spike, lifting every long team by about 1% for one
+  snapshot. The position estimator now spots those snapshots (most long teams jump together while
+  Coinbase did not move) and leaves them out of the fit.
+- Spikes favor sells. Deliberately selling into spikes would be trading on a platform glitch: not
+  built, and a question for the organizers.
+
+**Short test:** borrowing 0.0141 ETH, selling, buying back and repaying worked end to end. No 2%
+loan fee was charged (USD rose by the sale proceeds minus the normal trading cost). The 10% midnight
+interest is not measured yet. Typical trading cost in the same run: 0.105% per trade.

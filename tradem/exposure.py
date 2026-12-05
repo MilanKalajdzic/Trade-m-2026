@@ -148,9 +148,42 @@ def count_changes(y: np.ndarray, m: np.ndarray, s: np.ndarray, *, block: int = 6
     return int(np.sum(np.abs(np.diff(totals)) > threshold)) if len(totals) > 1 else 0
 
 
+def spiked_intervals(panel: Panel, rb: np.ndarray, re: np.ndarray, exps: list["TeamExposure"], *,
+                     threshold: float = 0.004, min_teams: int = 3) -> np.ndarray:
+    """Intervals touched by a platform price spike at a valuation snapshot.
+
+    The platform's price sometimes sits about 1% above the market. If a snapshot is taken
+    then, every team holding crypto jumps by about 1% times its exposure, and drops back at
+    the next snapshot, while Coinbase did not move. We look at the residuals of the teams
+    with real exposure: if their median, scaled by exposure, is beyond the threshold, the
+    interval is marked.
+    """
+    by_id = {e.team_id: e for e in exps}
+    rows = []
+    for j, team in enumerate(panel.team_ids):
+        e = by_id.get(team)
+        if e is None or not np.isfinite(e.total) or abs(e.total) < 0.3:
+            continue
+        v = panel.values[:, j]
+        y = v[1:] / v[:-1] - 1.0
+        rows.append((y - (e.w_btc * rb + e.w_eth * re)) / e.total)
+    flags = np.zeros(len(rb), dtype=bool)
+    if len(rows) < min_teams:
+        return flags
+    R = np.vstack(rows)
+    enough = np.sum(np.isfinite(R), axis=0) >= min_teams
+    if not enough.any():
+        return flags
+    z = np.full(len(rb), np.nan)
+    z[enough] = np.nanmedian(R[:, enough], axis=0)
+    flags[enough] = np.abs(z[enough]) > threshold
+    return flags
+
+
 def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
                        window: int = 36, half_life: float = 12.0, min_obs: int = 6,
-                       tilt_prior_sd: float = 0.7, recent_obs: int = 6) -> list[TeamExposure]:
+                       tilt_prior_sd: float = 0.7, recent_obs: int = 6, spike_filter: bool = True,
+                       exclude: np.ndarray | None = None) -> list[TeamExposure]:
     """Estimate every team's current weights.
 
     btc_at and eth_at are prices at panel.times. window is the number of most recent
@@ -165,6 +198,12 @@ def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
         return []
     rb = btc_at[1:] / btc_at[:-1] - 1.0
     re = eth_at[1:] / eth_at[:-1] - 1.0
+    if spike_filter and exclude is None:
+        kw = dict(window=window, half_life=half_life, min_obs=min_obs, tilt_prior_sd=tilt_prior_sd, recent_obs=recent_obs)
+        first = estimate_exposures(panel, btc_at, eth_at, spike_filter=False, **kw)
+        flags = spiked_intervals(panel, rb, re, first)
+        return estimate_exposures(panel, btc_at, eth_at, spike_filter=False, exclude=flags, **kw) if flags.any() else first
+    keep = ~exclude if exclude is not None else np.ones(len(rb), dtype=bool)
     dt = np.diff(panel.times)
     step = float(np.median(dt)) if len(dt) else 600.0
     per_sqrt_hour = np.sqrt(3600.0 / step) if step > 0 else 1.0
@@ -172,7 +211,7 @@ def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
     for j, team in enumerate(panel.team_ids):
         v = panel.values[:, j]
         y = v[1:] / v[:-1] - 1.0
-        ok = np.isfinite(y) & np.isfinite(rb) & np.isfinite(re)
+        ok = np.isfinite(y) & np.isfinite(rb) & np.isfinite(re) & keep
         all_idx = np.flatnonzero(ok)
         idx = all_idx[-window:]
         finite_v = v[np.isfinite(v)]
