@@ -54,3 +54,14 @@ def test_idle_teams_keep_their_tie_with_us():
                                                   n_sims=5000, seed=1)}
     assert out["Hold (current)"].p_target > 0.85
     assert out["Hold (current)"].p_target > out["BTC 100%"].p_target
+
+
+def test_league_runs_every_policy_on_the_same_rounds():
+    from tradem.backtest import BellmanPolicy, ChasePolicy, run_league
+    t, btc, eth = synthetic_history()
+    res = run_league(t, btc, eth, {"Cash": lambda: (lambda w, h, b: None),
+                                   "Short chase": lambda: ChasePolicy("short", 0.0025),
+                                   "Bellman": lambda: BellmanPolicy(3, n_sims=500, dx=0.003)},
+                     field_size=9, limit=1)
+    assert [len(r.ranks) for r in res.values()] == [1, 1, 1]
+    assert all(1 <= r.ranks[0] <= 10 for r in res.values())

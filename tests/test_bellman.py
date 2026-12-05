@@ -161,3 +161,13 @@ def test_watch_bellman_enters_then_locks_in_above_the_wall(monkeypatch, tmp_path
     run_cycles(monkeypatch, tmp_path, p, [eth_up, lambda pl: None], argv_extra=["--strategy", "bellman"])
     assert bought["eth"] > 0                           # went long ETH at the start (shorts cost 2% here)
     assert p.bal["ETH"] < 0.001 and p.bal["USD"] > WALL   # then locked in above the wall
+
+
+def test_a_bot_left_running_moves_from_the_elimination_to_the_finals():
+    from tradem.engine import active_round
+    assert active_round("elimination", datetime(2026, 12, 10, 12, 0, tzinfo=CET)) == ("elimination", False)
+    # Just after the elimination ends: finals next, but quiet for an hour (its final valuation).
+    assert active_round("elimination", datetime(2026, 12, 12, 0, 30, tzinfo=CET)) == ("final", True)
+    assert active_round("elimination", datetime(2026, 12, 12, 2, 0, tzinfo=CET)) == ("final", False)
+    assert active_round("final", datetime(2026, 12, 19, 0, 30, tzinfo=CET)) == ("final", True)
+    assert active_round("final", datetime(2026, 12, 20, 0, 0, tzinfo=CET)) == ("final", False)

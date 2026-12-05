@@ -491,8 +491,8 @@ def run_league(times: np.ndarray, btc: np.ndarray, eth: np.ndarray, policies: di
     _LEAGUE = (wins, policies, field_size, mix, seed)
     results = {name: Result(name) for name in policies}
     rows = []
-    if processes > 1:
-        import multiprocessing as mp
+    import multiprocessing as mp
+    if processes > 1 and "fork" in mp.get_all_start_methods():     # Windows has no fork: run in one process
         with mp.get_context("fork").Pool(processes) as pool:
             for i, row in enumerate(pool.imap(league_window, range(len(wins)))):
                 rows.append(row)

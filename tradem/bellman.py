@@ -214,7 +214,7 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
     F = cutoff_table(lv, m, m_samples, cutoff_samples).astype(np.float32)
     pad = int(math.ceil(max(abs(math.log1p(max(ex) * (math.exp(k_max * dm) - 1))),
                             abs(math.log(max(1e-6, 1 + min(ex) * (math.exp(k_max * dm) - 1)))),
-                            0.06) / dx)) + 2
+                            0.06) / dx + 0.03 / dx)) + 2     # room for roll and switching costs too
 
     def padded(u: np.ndarray) -> np.ndarray:
         return np.pad(u, ((pad, pad), (k_max, k_max)), mode="edge")

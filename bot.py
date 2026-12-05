@@ -208,6 +208,38 @@ def cmd_backtest(args) -> None:
     print("ask the organizers how the leaderboard breaks ties.")
 
 
+def cmd_league(args) -> None:
+    """Chase-and-lock vs the Bellman controller on historical rounds, against a simulated field."""
+    from tradem import backtest as bt
+
+    t, btc, eth = _hourly_data(args.days)
+    mixes = {"idle": bt.IDLE_FIELD_MIX, "default": bt.FIELD_MIX, "competitive": bt.COMPETITIVE_FIELD_MIX,
+             "shorting": bt.SHORTING_FIELD_MIX}
+    final = args.round == "final"
+    size, k = (20, 3) if final else (60, 20)
+    gain = ROUNDS[args.round]["lock_gain"]
+    policies = {
+        "Cash": lambda: (lambda w, h, b: None),
+        f"Short chase +{gain:.2%}": lambda: bt.ChasePolicy("short", gain),
+        f"Long chase +{gain:.2%}": lambda: bt.ChasePolicy("long", gain),
+        "Bellman": lambda: bt.BellmanPolicy(args.goal_rank or k),
+    }
+    print(f"{args.field} field: {size - 1} simulated teams + us, top {k}, rounds every {args.stride}h over "
+          f"{args.days} days. Ties count against us; every short pays its nightly roll.")
+
+    def progress(done, total):
+        if done % 20 == 0 or done == total:
+            print(f"  {done}/{total} rounds", flush=True)
+    res = bt.run_league(t, btc, eth, policies, field_size=size, mix=mixes[args.field], stride_h=args.stride,
+                        processes=args.processes, progress=progress)
+    print(f"\n{'policy':<22}{'P(top ' + str(k) + ')':>10}{'P(1st)':>8}{'avg return':>12}{'trades':>8}")
+    for r in res.values():
+        ranks = np.array(r.ranks)
+        print(f"{r.policy:<22}{np.mean(ranks <= k):>10.1%}{np.mean(ranks == 1):>8.1%}{np.mean(r.returns):>12.2%}"
+              f"{np.mean(r.trades):>8.1f}")
+    print(f"\nEach percentage is +-{np.sqrt(0.25 / max(len(ranks), 1)):.0%} (one standard error).")
+
+
 # ---------------------------------------------------------------- login commands
 def cmd_selftest(args) -> None:
     from tradem.selftest import run_selftest
@@ -624,13 +656,21 @@ def cmd_watch_lockin(args) -> None:
             value = _rule_value(acc, cb, args.max_dev)
             eth_exposure = acc.holdings.net("ETH") * acc.prices["ETH"] / acc.value if acc.value > 0 else 0.0
             now = _now()
+            name, quiet = engine.active_round(args.round, now)
+            if name != state.round_name:
+                rnd = ROUNDS[name]
+                lock_gain = rnd["lock_gain"]
+                level = chase.lock_value(lock_gain)
+                state = chase.load_state(state_path, name, rnd["end"])
+                print(f"  The {name} round is next: chasing until ${level:,.2f} (+{lock_gain:.2%}).")
+                alerter.send(f"Moved on to the {name} round: target ${level:,.2f}.")
             if chase.refresh_state(state, now, rnd["start"]):
                 print("  New round started: forgetting the lock from practice trading.")
                 if args.live:
                     chase.save_state(state_path, state)
             mins = to_midnight()
             action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
-                                          minutes_to_midnight=mins, round_over=now > rnd["end"],
+                                          minutes_to_midnight=mins, round_over=now > rnd["end"] or quiet,
                                           roll_before_min=chase.roll_before(now, rnd["end"], mins))
             if time.time() - last_rank_check > 600:
                 ranking = client.ranking()
@@ -790,11 +830,13 @@ def cmd_watch_bellman(args) -> None:
     alerter = Alerter()
     recorder = RankingRecorder(client)
     interval = args.interval or 60
-    rnd = ROUNDS[args.round]
+    round_name = args.round
+    rnd = ROUNDS[round_name]
     k = args.goal_rank or rnd["target_rank"]
     mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
     print(f"Bellman controller: the position with the best chance of the top {k}, re-planned every "
-          f"{args.replan:g} min. Round: {args.round}. Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
+          f"{args.replan:g} min. Round: {round_name} (then the next round by itself). "
+          f"Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
     alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
     plan, plan_t0, p_best, rank_txt = None, 0.0, float("nan"), ""
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
@@ -805,7 +847,13 @@ def cmd_watch_bellman(args) -> None:
             eth_exposure = (acc.holdings.net("ETH") * acc.prices["ETH"] + acc.holdings.net("BTC") * acc.prices["BTC"]) \
                 / acc.value if acc.value > 0 else 0.0
             now = _now()
-            round_over = now > rnd["end"]
+            name, quiet = engine.active_round(args.round, now)
+            if name != round_name:
+                round_name, rnd, plan = name, ROUNDS[name], None
+                k = rnd["target_rank"] if name != args.round or not args.goal_rank else args.goal_rank
+                print(f"  The {name} round is next: now playing for the top {k}.")
+                alerter.send(f"Moved on to the {name} round (top {k}).")
+            round_over = now > rnd["end"] or quiet
             if not round_over and (plan is None or time.time() - plan_t0 >= args.replan * 60):
                 plan, p_best, rank, n = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args)
                 plan_t0 = time.time()
@@ -957,6 +1005,15 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--sims", type=int, default=1000, help="simulations per decision (default 1000)")
     b.add_argument("--every", type=int, default=4, help="hours between optimizer decisions (default 4)")
     b.set_defaults(fn=cmd_backtest)
+
+    lg = add("league", help="chase-and-lock vs the Bellman controller on historical rounds (no login)")
+    lg.add_argument("--field", choices=["idle", "default", "competitive", "shorting"], default="default",
+                    help="kind of simulated field (default: default)")
+    lg.add_argument("--days", type=int, default=1460, help="history to use (default 1460 = 4 years)")
+    lg.add_argument("--stride", type=int, default=120, help="hours between round starts (default 120)")
+    lg.add_argument("--goal-rank", type=int, default=None, help="Bellman's goal (default: the round's top K)")
+    lg.add_argument("--processes", type=int, default=max(1, (os.cpu_count() or 2) - 1), help="worker processes")
+    lg.set_defaults(fn=cmd_league)
 
     t = add("selftest", help="check everything against the real platform (tiny trades with --live)")
     t.add_argument("--live", action="store_true", help="also measure the real trading cost with two round trips")

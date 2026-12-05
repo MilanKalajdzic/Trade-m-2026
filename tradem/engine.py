@@ -186,6 +186,22 @@ def midnights_between(start: datetime, hours: float, tz=CET) -> int:
     return count
 
 
+def active_round(name: str, now: datetime, grace_h: float = 1.0) -> tuple[str, bool]:
+    """(round to play, quiet) where quiet means: open nothing new yet.
+
+    Plays `name` until it ends, then moves on to the next round by itself, so a bot left running
+    goes from the elimination to the finals. For grace_h hours after a round ends it stays quiet,
+    so nothing is open around that round's final valuation.
+    """
+    order = sorted(ROUNDS, key=lambda r: ROUNDS[r]["start"])
+    current = name
+    while now > ROUNDS[current]["end"] and order.index(current) + 1 < len(order):
+        current = order[order.index(current) + 1]
+    ended = [ROUNDS[r]["end"] for r in order if ROUNDS[r]["end"] < now]
+    quiet = bool(ended) and (now - max(ended)).total_seconds() < grace_h * 3600.0
+    return current, quiet
+
+
 def hours_left(round_name: str, now: datetime | None = None) -> float:
     end = ROUNDS[round_name]["end"]
     if os.environ.get("ROUND_END"):
