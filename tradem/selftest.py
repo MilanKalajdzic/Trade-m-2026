@@ -101,6 +101,7 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
     if len(prices) < 2:
         return rep
 
+    ranking: list = []
     try:
         ranking = client.ranking()
         rep.step("leaderboard", True, f"{len(ranking)} teams")
@@ -116,9 +117,17 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
     try:
         now = datetime.now(timezone.utc)
         tl = client.ranking_timeline(now - timedelta(hours=2), now)
-        rep.step("leaderboard history", True, f"{len(tl)} snapshots in the last 2 hours")
+        rep.step("leaderboard history", bool(tl), f"{len(tl)} snapshots in the last 2 hours")
         if tl:
-            rep.raw("latest snapshot", {k: tl[-1].get(k) for k in ("createdAt",)} | {"teams": len(tl[-1].get("snapshot") or [])}, 200)
+            snaps = sorted(tl, key=lambda x: str(x.get("createdAt") or ""))
+            counts = [len(x.get("snapshot") or []) for x in snaps]
+            order = "newest first" if str(tl[0].get("createdAt")) > str(tl[-1].get("createdAt")) else "oldest first"
+            rep.raw("history", {"oldest": snaps[0].get("createdAt"), "newest": snaps[-1].get("createdAt"),
+                                "teams per snapshot": counts, "API order": order}, 600)
+            covered = counts[-1] >= len(ranking)
+            rep.step("history covers every team", covered,
+                     f"newest snapshot has {counts[-1]} of {len(ranking)} teams" +
+                     ("" if covered else ": the position estimator cannot see the missing teams"))
     except Exception as exc:
         rep.step("leaderboard history", False, str(exc))
 
