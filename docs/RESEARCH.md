@@ -200,3 +200,19 @@ Elimination, chance of top 20 (of 60):
 Caveats: the fields are our assumptions (if most real teams short, the contrarian side is long);
 shorts need loans to stay free (no loan fee seen in practice; the 10% midnight interest is avoided
 by closing before 00:00 and reopening after, which costs about 0.4% a night in trading fees).
+
+**Rerun with the measured loan fee (0.2%, so each nightly roll costs about 0.6%):** short still wins.
+Finals chance of 1st: short +5% 31.9% average (worst field 14.7%), long +5% 13.9%. Elimination top 20:
+short +0.25% 63.6% average (worst 55.1%), long +0.25% 57.7% (worst 44.9%).
+
+## 8. Live short test findings (Dec 5, about 12:48 to 12:54 UTC)
+
+- **Loan fee is about 0.2%** of the loan value, taken from USD when the loan opens (four loans of
+  about $970k cost about $1,850 each; the $20 test lost $0.04). The app's "2%" is not what is charged.
+- **The platform's price quote can be stuck.** It said ETH was about $1,383 while Coinbase traded
+  $1,298 to $1,326 and our trades filled at about $1,305. Limits and sizes built from the quote were
+  wrong: three sells were rejected ("Invalid exchange rate") and a buy-back bought 786 ETH for a
+  741 ETH loan. The bot now values and sizes with Coinbase, builds limits from the safer of the two
+  prices, retries rejected limits, repays a loan whose coins cannot be sold, and tops up buy-backs.
+- **Price guard:** a gap above 2% is treated as a stale quote (trades fill at the market), not as a
+  spike, so it does not block trading.

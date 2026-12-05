@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import CET, FEE, LOAN_FEE, MIN_TRADE_USD, STEP_DECIMALS, ceil_coin, floor_coin
-from .execution import send_with_rate_retry
+from .execution import conservative_price, send_with_rate_retry
 from .executor import Order, append_trade_log, min_rate
 
 
@@ -115,6 +115,7 @@ class ShortDesk:
     kill_switch: str = "STOP"
     log_path: str = "logs/trades.csv"
     guard: Any = None     # PriceGuard: do not sell into a low spike or buy into a high one
+    coin_balance: Any = None   # callable(coin) -> live coin balance, to top up a buy-back
 
     def _check_kill_switch(self) -> None:
         if os.path.exists(self.kill_switch):
@@ -198,16 +199,34 @@ class ShortDesk:
                 raise RuntimeError(f"{loan.coin} platform price is spiked above the market; try cover again shortly")
             print("  Price still spiked, but buying back anyway: midnight interest would cost more.")
         if buy:
-            try:
-                res, _ = send_with_rate_retry(self.client, self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],
-                                              buy.amount_from_source, "BUY", loan.coin,
-                                              reference=self.guard.reference if self.guard is not None else None)
-            except Exception as exc:
-                append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, buy.amount_from_source, buy.usd_notional,
-                                 buy.min_rate, "error", str(exc))
-                raise
-            append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, buy.amount_from_source, buy.usd_notional,
-                             buy.min_rate, "ok", str(res))
+            # Size with the higher of quote and market (a stale low quote would buy too little),
+            # then check the balance and buy the rest, so the repayment never comes up short.
+            reference = self.guard.reference if self.guard is not None else None
+            have = coin_balances.get(loan.coin, 0.0)
+            paid = 0.0          # the price we actually paid on the last buy (learned from the balance)
+            for attempt in range(4):
+                price = max(conservative_price(self.client, loan.coin, "BUY", reference), paid * 1.002)
+                step = plan_close(loan, have, price, slippage=slippage)
+                if step is None:
+                    break
+                before = have
+                try:
+                    res, _ = send_with_rate_retry(self.client, self.wallets["USD"]["id"], self.wallets[loan.coin]["id"],
+                                                  step.amount_from_source, "BUY", loan.coin, reference=reference)
+                except Exception as exc:
+                    append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, step.amount_from_source,
+                                     step.usd_notional, step.min_rate, "error", str(exc))
+                    raise
+                append_trade_log(self.log_path, "LIVE", "BUY", loan.coin, step.amount_from_source, step.usd_notional,
+                                 step.min_rate, "ok", str(res))
+                if self.coin_balance is None:
+                    break
+                have = float(self.coin_balance(loan.coin))
+                if have > before:
+                    paid = step.amount_from_source / (have - before)
+                if have >= loan.remaining - 1e-9:
+                    break
+                print(f"  bought too little ({have:.4f} of {loan.remaining:.4f} {loan.coin}): buying the rest")
         try:
             res = self.client.pay_off_loan(self.account_id, loan.id)
         except Exception as exc:

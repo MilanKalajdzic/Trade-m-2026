@@ -129,3 +129,12 @@ def test_tie_winners_are_teams_above_us_with_the_same_value():
                {"id": "d", "latestBaseCurrencyBalance": "1000000"}]
     assert engine.tie_winners(ranking, "us") == {"b", "c"}
     assert engine.tie_winners(ranking, "nobody") == set()
+
+
+def test_market_prices_are_used_when_available(monkeypatch):
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    acc = engine.load_account(FakeClient(WALLETS), market=lambda c: {"BTC": 90_000.0, "ETH": 2_400.0}[c])
+    assert acc.prices == {"BTC": 90_000.0, "ETH": 2_400.0}
+    assert acc.platform_prices == {"BTC": 100_000.0, "ETH": 2_500.0}
+    broken = engine.load_account(FakeClient(WALLETS), market=lambda c: 1 / 0)
+    assert broken.prices == {"BTC": 100_000.0, "ETH": 2_500.0}

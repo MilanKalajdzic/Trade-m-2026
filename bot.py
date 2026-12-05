@@ -48,6 +48,21 @@ from tradem.shorts import ShortDesk, minutes_to_midnight
 LOG_DIR = "logs"
 
 
+_MARKET = None
+
+
+def _market_price(coin: str) -> float:
+    """Coinbase spot price (trades on the platform fill within about 0.1% of it)."""
+    global _MARKET
+    if _MARKET is None:
+        _MARKET = Coinbase(timeout=5)
+    return _MARKET.spot(coin)
+
+
+def _account(client):
+    return engine.load_account(client, market=_market_price)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -229,7 +244,7 @@ def cmd_discover(args) -> None:
             out[name] = f"ERROR: {exc}"
         print(f"== {name}\n{json.dumps(out[name], indent=2, default=str)[:1500]}\n")
     try:
-        acc = engine.load_account(client)
+        acc = _account(client)
         out["loans"] = client.loans(acc.account_id) if acc.account_id else "no account id"
         print(f"== loans\n{json.dumps(out['loans'], indent=2, default=str)[:1500]}\n")
         print(f"Parsed OK: account {acc.account_id}, value ${acc.value:,.2f}")
@@ -244,13 +259,18 @@ def cmd_discover(args) -> None:
 
 def cmd_status(args) -> None:
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     h = acc.holdings
     wb, we = acc.weights
     print(f"Account {acc.account_id}")
     print(f"  USD {h.usd:>16,.2f}")
     print(f"  BTC {h.btc:>16.8f}  @ ${acc.prices['BTC']:,.2f}")
     print(f"  ETH {h.eth:>16.8f}  @ ${acc.prices['ETH']:,.2f}")
+    for c in ("BTC", "ETH"):
+        q = (acc.platform_prices or {}).get(c)
+        if q and abs(q / acc.prices[c] - 1) > 0.005:
+            print(f"  note: the platform quotes {c} at ${q:,.2f}, {q / acc.prices[c] - 1:+.1%} vs the market "
+                  f"(stale or spiked quote; values above use the market price)")
     if h.has_debt:
         for coin, debt in (("BTC", h.debt_btc), ("ETH", h.debt_eth)):
             if debt > 0:
@@ -282,7 +302,7 @@ def cmd_field(args) -> None:
         return
     me = None
     try:
-        me = engine.find_me(client.ranking(), engine.load_account(client).account_id)
+        me = engine.find_me(client.ranking(), _account(client).account_id)
     except Exception:
         pass
     _print_field(field, me)
@@ -298,7 +318,7 @@ def cmd_field(args) -> None:
 
 
 def _advise_once(client, cb, ctx, args):
-    acc = engine.load_account(client)
+    acc = _account(client)
     field = engine.build_field(client, cb, hours=args.hours)
     ranking = client.ranking()
     me = engine.find_me(ranking, acc.account_id)
@@ -347,7 +367,7 @@ def cmd_pricecheck(args) -> None:
 def cmd_loans(args) -> None:
     """Every loan of our account: borrowed, repaid, times, and the balances its transactions left."""
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     raw = client.loans(acc.account_id, limit=100)
     items = raw
     if isinstance(raw, dict):
@@ -378,7 +398,7 @@ def cmd_leaderboard(args) -> None:
     ranking = client.ranking()
     me = None
     try:
-        me = engine.find_me(ranking, engine.load_account(client).account_id)
+        me = engine.find_me(ranking, _account(client).account_id)
     except Exception:
         pass
     print(f"{'#':>3}  {'team':<32} {'value':>16}")
@@ -397,7 +417,7 @@ def cmd_valuationcheck(args) -> None:
     from tradem.market import Coinbase as CB
 
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     h = acc.holdings
     # Coins worth under $5 (leftover change from tests) count as cash.
     dust = {c: u for c, u in (("BTC", h.btc), ("ETH", h.eth)) if 0 < u * acc.prices[c] < MIN_TRADE_USD}
@@ -462,7 +482,7 @@ def _guard(client, args):
 
 def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
     def usd_balance() -> float:
-        return engine.load_account(client).holdings.usd
+        return _account(client).holdings.usd
     return Executor(client, acc.wallets, live=args.live, max_trades_per_day=args.max_trades,
                     log_path=os.path.join(LOG_DIR, "trades.csv"), usd_balance=usd_balance,
                     guard=_guard(client, args), max_chunk_usd=getattr(args, "chunk", 100_000.0),
@@ -472,8 +492,10 @@ def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
 def _desk(client, acc, args) -> ShortDesk:
     if not acc.account_id:
         raise RuntimeError("no account id: set TRADEM_ACCOUNT_ID")
+    def coin_balance(coin: str) -> float:
+        return _account(client).holdings.coin(coin)
     return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"),
-                     guard=_guard(client, args))
+                     guard=_guard(client, args), coin_balance=coin_balance)
 
 
 def _confirm(args, what: str) -> bool:
@@ -484,7 +506,7 @@ def _confirm(args, what: str) -> bool:
 
 def cmd_rebalance(args) -> None:
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     orders = plan_rebalance(acc.holdings, acc.prices, args.btc, args.eth, band=args.band, slippage=args.slippage)
     if not orders:
         print("Already at target (within the band). Nothing to do.")
@@ -498,7 +520,7 @@ def cmd_rebalance(args) -> None:
 
 def cmd_short(args) -> None:
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     usd = args.usd if args.usd else args.weight * acc.value
     print(f"Short {args.coin} worth ${usd:,.2f} ({usd / acc.value:.0%} of the portfolio):")
     mins = minutes_to_midnight()
@@ -510,7 +532,7 @@ def cmd_short(args) -> None:
 
 def cmd_cover(args) -> None:
     client = engine.make_client()
-    acc = engine.load_account(client)
+    acc = _account(client)
     if _confirm(args, "close the short"):
         _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth}, slippage=args.slippage)
 
@@ -524,7 +546,7 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
         alerter.send(f"{mode}Closed the short: {action.reason}")
         if action.kind == "cover":
             return
-        acc = engine.load_account(client)
+        acc = _account(client)
     target = action.target
     if action.kind in ("rebalance", "cover_then_rebalance"):
         orders = plan_rebalance(acc.holdings, acc.prices, target.w_btc, target.w_eth, band=args.band, slippage=args.slippage)
@@ -538,7 +560,7 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
             print("Selling longs first:")
             _executor(client, acc, args, alerter).execute(plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0,
                                                                          slippage=args.slippage))
-            acc = engine.load_account(client)
+            acc = _account(client)
         coin = "BTC" if target.w_btc < 0 else "ETH"
         size = -(target.w_btc if coin == "BTC" else target.w_eth)
         print(f"Opening {target.name}:")
@@ -598,7 +620,7 @@ def cmd_watch_lockin(args) -> None:
               f"{args.roll_test + chase.REOPEN_AFTER_MIN:g} min).\n")
     while True:
         try:
-            acc = engine.load_account(client)
+            acc = _account(client)
             value = _rule_value(acc, cb, args.max_dev)
             eth_exposure = acc.holdings.net("ETH") * acc.prices["ETH"] / acc.value if acc.value > 0 else 0.0
             action, reason = chase.decide(state, value, eth_exposure, direction=direction, lock_gain=lock_gain,
@@ -622,7 +644,7 @@ def cmd_watch_lockin(args) -> None:
             elif action in ("enter", "lock", "roll_close"):
                 done = _chase_execute(client, acc, action, direction, args, alerter, reason)
                 if done and action == "lock":
-                    state.mode, state.locked_value = "locked", engine.load_account(client).value
+                    state.mode, state.locked_value = "locked", _account(client).value
                     state.locked_at = _now().isoformat()
                     if args.live:
                         chase.save_state(state_path, state)
@@ -646,7 +668,7 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
         alerter.send(mode + reason)
         if action != "enter":
             return True
-        acc = engine.load_account(client)
+        acc = _account(client)
     crypto_usd = acc.holdings.btc * acc.prices["BTC"] + acc.holdings.eth * acc.prices["ETH"]
     if action in ("lock", "roll_close"):
         if crypto_usd >= MIN_TRADE_USD:
@@ -663,7 +685,7 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
     if crypto_usd >= MIN_TRADE_USD:                   # short: start from cash
         _executor(client, acc, args, alerter).execute(
             plan_rebalance(acc.holdings, acc.prices, 0.0, 0.0, band=0.0, slippage=args.slippage))
-        acc = engine.load_account(client)
+        acc = _account(client)
     _desk(client, acc, args).open("ETH", args.short_size * acc.value, acc.prices["ETH"], acc.holdings.usd,
                                   slippage=args.slippage)
     alerter.send(mode + reason)

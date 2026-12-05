@@ -75,3 +75,8 @@ def test_limit_is_built_from_the_safer_price():
     assert conservative_price(P(), "BTC", "SELL", lambda c: 44_720.0) == 44_720.0
     assert conservative_price(P(), "BTC", "BUY", lambda c: 44_720.0) == 45_242.0
     assert conservative_price(P(), "BTC", "SELL", None) == 45_242.0
+
+
+def test_a_stale_quote_does_not_block_trading():
+    g, lines, t = guard([1_383.0], market=1_305.0)          # quote stuck 6% above the market
+    assert g.wait("ETH", "BUY") and t[0] == 0.0

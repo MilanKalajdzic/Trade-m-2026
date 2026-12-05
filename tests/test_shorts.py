@@ -193,3 +193,31 @@ def test_a_short_that_cannot_be_sold_is_undone(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="the loan was repaid"):
         ShortDesk(client, "ACC", WALLETS, live=True).open("ETH", 100_000, 2_000.0, usd_balance=1_000_000)
     assert client.calls[-1] == ("repay", "L9")
+
+
+class StaleQuoteClient(FakeLoanClient):
+    """Quotes ETH at $2,000 but fills buys at $2,100 (seen live: quote stuck while fills follow the market)."""
+    def __init__(self):
+        super().__init__(loans=[{"id": "L1", "amount": "50.0", "paidAmount": "0", "closedAt": None, "currencyId": "eth"}])
+        self.eth = 0.0
+
+    def create_transaction(self, src, dst, amount, rate):
+        self.calls.append(("tx", src, dst, amount))
+        if dst == "W_ETH":
+            self.eth += int(amount / 2_100.0 * 1e4) / 1e4
+        return {"transaction": [{"state": "done"}]}
+
+    def pay_off_loan(self, account_id, loan_id):
+        if self.eth < 50.0:
+            raise RuntimeError("not enough coins to repay")
+        return super().pay_off_loan(account_id, loan_id)
+
+
+def test_cover_buys_the_rest_when_the_quote_was_too_low(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = StaleQuoteClient()
+    desk = ShortDesk(client, "ACC", WALLETS, live=True, coin_balance=lambda coin: client.eth)
+    assert desk.close({"BTC": 50_000.0, "ETH": 2_000.0}, {"BTC": 0.0, "ETH": 0.0})
+    buys = [c for c in client.calls if c[0] == "tx"]
+    assert len(buys) == 2 and client.eth >= 50.0          # topped up, then repaid
+    assert client.calls[-1] == ("repay", "L1")

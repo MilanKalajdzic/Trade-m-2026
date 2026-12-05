@@ -41,7 +41,8 @@ class Account:
     account_id: str | None
     wallets: dict[str, dict]
     holdings: Holdings
-    prices: dict[str, float]
+    prices: dict[str, float]                 # market prices when available (what trades fill near)
+    platform_prices: dict[str, float] | None = None   # the platform's own quote (can be stale)
 
     @property
     def value(self) -> float:
@@ -99,9 +100,20 @@ def account_wallets(client: TradeMClient, account_id: str | None = None) -> tupl
                       "then run `python bot.py discover`.")
 
 
-def load_account(client: TradeMClient, account_id: str | None = None) -> Account:
+def load_account(client: TradeMClient, account_id: str | None = None, market=None) -> Account:
+    """Our account. market(coin) gives the real market price (Coinbase): live tests showed the
+    platform's quote can be stuck about 5% away while trades fill at the market price."""
     wallets, account_id = account_wallets(client, account_id)
-    prices = {c: client.rate(c) for c in COINS}
+    platform = {c: client.rate(c) for c in COINS}
+    prices = dict(platform)
+    if market is not None:
+        for c in COINS:
+            try:
+                m = float(market(c))
+            except Exception:
+                continue
+            if m > 0:
+                prices[c] = m
     debt = {"BTC": 0.0, "ETH": 0.0}
     if account_id:
         try:
@@ -112,7 +124,7 @@ def load_account(client: TradeMClient, account_id: str | None = None) -> Account
             log.warning("could not read loans, assuming none: %s", exc)
     holdings = Holdings(wallets["USD"]["balance"], wallets["BTC"]["balance"], wallets["ETH"]["balance"],
                         debt["BTC"], debt["ETH"])
-    return Account(account_id, wallets, holdings, prices)
+    return Account(account_id, wallets, holdings, prices, platform)
 
 
 def find_me(ranking: list[dict], account_id: str | None) -> str | None:

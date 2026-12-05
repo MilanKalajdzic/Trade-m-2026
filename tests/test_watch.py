@@ -18,6 +18,7 @@ def run_cycles(monkeypatch, tmp_path, platform, steps, market=None):
         def spot(self, coin):
             return (market or platform.prices)[coin]
     monkeypatch.setattr(bot, "Coinbase", FakeCoinbase)
+    monkeypatch.setattr(bot, "_MARKET", None)          # do not reuse a market price source from another test
     done = {"n": 0}
 
     def after_cycle(seconds, recorder):

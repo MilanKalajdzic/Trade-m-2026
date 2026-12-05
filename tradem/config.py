@@ -50,9 +50,9 @@ def ceil_coin(coin: str, amount: float) -> float:
 
 
 START_VALUE = 1_000_000.0
-# The web app shows a 2% loan fee, but a live test (Dec 5) found none charged. Kept at 2% until
-# the organizers confirm; set TRADEM_LOAN_FEE=0 in .env if they do.
-LOAN_FEE = float(os.environ.get("TRADEM_LOAN_FEE", "0.02"))
+# The web app shows a 2% loan fee; live tests (Dec 5) measured about 0.2% of the loan value,
+# taken from USD when the loan is opened (4 large loans cost about $1,850 each).
+LOAN_FEE = float(os.environ.get("TRADEM_LOAN_FEE", "0.002"))
 LOAN_DAILY_INTEREST = 0.10    # ASSUMPTION: 10% per day, charged at 00:00 (admin panel text)
 VALUATION_INTERVAL_MIN = 10   # the platform snapshots every portfolio every 10 minutes
 # Live check (Dec 5): 2 of 11 valuations used a price about 0.7% above the market (platform spikes).

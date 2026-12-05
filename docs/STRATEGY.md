@@ -39,9 +39,10 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 short chasing beat long chasing (finals: 34% chance of 1st on average vs 14%; elimination: 64% chance
 of top 20 vs 58%). See RESEARCH.md section 7.
 
-**Before going short** (`--direction short`, or `TRADEM_DIRECTION=short` in `.env`): confirm that
-loans cost nothing up front and that the bot's midnight roll works (it closes the short at about
-23:40 and reopens it after 00:10 to avoid the 10% interest). Until then the default is long.
+**Before going short** (`--direction short`, or `TRADEM_DIRECTION=short` in `.env`): loans cost
+about 0.2% (measured), and short still wins with that cost. Run `watch --direction short --roll-test`
+once to see the midnight roll (close about 20 minutes before 00:00, reopen 10 minutes after, so the 10%
+interest never applies) work end to end. Until then the default is long.
 
 **Watch the field:** if many teams sit far above the target late in a round, the cutoff is higher
 than we planned for (`leaderboard`, `field`, `advise`).

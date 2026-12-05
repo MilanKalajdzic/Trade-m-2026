@@ -111,6 +111,7 @@ class PriceGuard:
     client: Any
     reference: Callable[[str], float] | None     # real market price, e.g. Coinbase spot
     max_dev: float = 0.003                       # platform may differ from the market by 0.3%
+    max_spike: float = 0.02                      # beyond this the quote is stale, not a spike: do not block
     max_wait_s: float = 180.0
     poll_s: float = 5.0
     sleep: Callable[[float], None] = time.sleep
@@ -128,8 +129,10 @@ class PriceGuard:
         return platform, market, dev
 
     def fair(self, side: str, dev: float) -> bool:
-        if not math.isfinite(dev):
-            return True                       # no market price to compare with: do not block
+        if not math.isfinite(dev) or abs(dev) > self.max_spike:
+            # No market price, or the quote is far off (seen live: stuck 5% high while trades filled
+            # at the market price). Spikes are about 1%; a bigger gap is a stale quote: do not block.
+            return True
         return dev <= self.max_dev if side == "BUY" else dev >= -self.max_dev
 
     def wait(self, coin: str, side: str) -> bool:
