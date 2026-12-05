@@ -1,0 +1,74 @@
+"""Small experiments on the live platform.
+
+tie_order: how the leaderboard orders teams with exactly the same value (idle teams at $1M).
+implied_prices: which BTC/ETH price the 10-minute valuations used, worked out from our own
+  recorded valuations while we hold a single coin and do not trade. Comparing it with Coinbase
+  shows whether valuations catch the platform's +1% price spikes.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+import numpy as np
+
+from .exposure import parse_iso
+
+
+def tie_order(ranking: list[dict]) -> dict[str, Any]:
+    """Look at the biggest group of teams with the same value and test common tie-break rules."""
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for e in ranking:
+        groups[str(e.get("latestBaseCurrencyBalance", e.get("balance")))].append(e)
+    value, members = max(groups.items(), key=lambda kv: len(kv[1]))
+    if len(members) < 3:
+        return {"size": len(members), "value": value, "rule": "not enough tied teams to tell"}
+    names = [str(e.get("name") or "") for e in members]
+    ids = [str(e.get("id") or "") for e in members]
+    rules = {
+        "name A-Z": names == sorted(names, key=str.lower),
+        "name Z-A": names == sorted(names, key=str.lower, reverse=True),
+        "id ascending": ids == sorted(ids),
+        "id descending": ids == sorted(ids, reverse=True),
+    }
+    matched = [r for r, ok in rules.items() if ok]
+    return {"size": len(members), "value": value, "rule": ", ".join(matched) if matched else
+            "none of name/id order (probably registration time or database order)", "names": names[:8]}
+
+
+def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: float) -> list[tuple[float, float]]:
+    """(time, coin price used by the valuation) for each recorded snapshot of our team.
+
+    Assumes we held `usd` dollars and `coin_units` of a single coin, unchanged, the whole time.
+    """
+    out = []
+    if coin_units <= 0:
+        return out
+    for rec in records:
+        for e in rec.get("snapshot") or []:
+            if str(e.get("id")) == str(team_id):
+                try:
+                    value = float(e.get("latestBaseCurrencyBalance"))
+                except (TypeError, ValueError):
+                    continue
+                out.append((parse_iso(rec["createdAt"]), (value - usd) / coin_units))
+    out.sort()
+    return out
+
+
+def compare_with_market(implied: list[tuple[float, float]], market_times: np.ndarray, market_prices: np.ndarray,
+                        threshold: float = 0.003) -> dict[str, Any]:
+    """How far each implied valuation price was from the market price that minute."""
+    rows = []
+    for t, p in implied:
+        i = np.searchsorted(market_times, t, side="right") - 1
+        if i < 0 or t - market_times[i] > 300:
+            continue
+        rows.append((t, p, float(market_prices[i]), p / float(market_prices[i]) - 1.0))
+    devs = [r[3] for r in rows]
+    return {
+        "rows": rows,
+        "snapshots": len(rows),
+        "spiked": sum(d > threshold for d in devs),
+        "median_dev": float(np.median(devs)) if devs else float("nan"),
+    }

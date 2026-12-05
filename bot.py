@@ -18,6 +18,8 @@ With your trade'm login (.env):
   python bot.py watch       advise every 10 minutes; trade with --auto --live
   python bot.py record      only save the full leaderboard history (watch does this too)
   python bot.py pricecheck  compare the platform's prices with Coinbase for 10 minutes (no trades)
+  python bot.py leaderboard the platform's leaderboard order and how it breaks ties
+  python bot.py valuationcheck  which price the valuations used (hold one coin, do not trade)
 
 Trading is a dry run unless you pass --live. Create a file named STOP to block all trades.
 """
@@ -338,6 +340,58 @@ def cmd_pricecheck(args) -> None:
         print(f"\nAll samples saved to {os.path.join(LOG_DIR, 'price_check.csv')}.")
 
 
+def cmd_leaderboard(args) -> None:
+    from tradem.checks import tie_order
+
+    client = engine.make_client()
+    ranking = client.ranking()
+    me = None
+    try:
+        me = engine.find_me(ranking, engine.load_account(client).account_id)
+    except Exception:
+        pass
+    print(f"{'#':>3}  {'team':<32} {'value':>16}")
+    for i, e in enumerate(ranking[: args.top], 1):
+        mark = "*" if str(e.get("id")) == me else " "
+        value = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
+        print(f"{i:>3}{mark} {str(e.get('name'))[:32]:<32} {value:>16,.2f}")
+    ties = tie_order(ranking)
+    print(f"\nBiggest tie: {ties['size']} teams at {float(ties['value']):,.2f}. Tie order looks like: {ties['rule']}.")
+    print("Lesson: after any trade we sit a few dollars below the idle teams at exactly $1,000,000.")
+
+
+def cmd_valuationcheck(args) -> None:
+    from tradem.checks import compare_with_market, implied_prices
+    from tradem.history import DEFAULT_PATH, load_history
+    from tradem.market import Coinbase as CB
+
+    client = engine.make_client()
+    acc = engine.load_account(client)
+    h = acc.holdings
+    held = [(c, u) for c, u in (("BTC", h.btc), ("ETH", h.eth)) if u > 0]
+    if len(held) != 1 or h.has_debt:
+        print("Hold exactly one coin (and no short) for this check, e.g. python bot.py rebalance --btc 0.5 --live,")
+        print("then keep watch or record running for an hour without trading.")
+        return
+    coin, units = held[0]
+    me = engine.find_me(client.ranking(), acc.account_id)
+    end = _now()
+    start = end - timedelta(hours=args.hours)
+    recs = load_history(DEFAULT_PATH, start, end)
+    imp = implied_prices(recs, me, h.usd, units)
+    if len(imp) < 2:
+        print(f"Only {len(imp)} recorded valuation(s) of our team in the last {args.hours:g}h. Keep watch or record running.")
+        return
+    t, c = CB().closes(coin, start - timedelta(minutes=5), end, granularity=60)
+    res = compare_with_market(imp, t, c)
+    print(f"Valuations of our team (holding {units} {coin} + ${h.usd:,.2f}), price they imply vs Coinbase:")
+    for ts, p, m, d in res["rows"]:
+        print(f"  {datetime.fromtimestamp(ts):%H:%M:%S}  valuation used ${p:,.2f}  market ${m:,.2f}  {d:+.2%}"
+              + ("  <- SPIKE" if d > 0.003 else ""))
+    print(f"\n{res['spiked']} of {res['snapshots']} valuations used a spiked price (median difference {res['median_dev']:+.3%}).")
+    print("Only valid if we did not trade during this time.")
+
+
 def cmd_record(args) -> None:
     from tradem.history import RankingRecorder
 
@@ -573,6 +627,12 @@ def build_parser() -> argparse.ArgumentParser:
     t.set_defaults(fn=cmd_selftest)
 
     add("record", help="save the full leaderboard every 10 minutes (watch does this too)").set_defaults(fn=cmd_record)
+    lb = add("leaderboard", help="the leaderboard as the platform orders it, and how ties are ordered")
+    lb.add_argument("--top", type=int, default=50, help="how many teams to show (default 50)")
+    lb.set_defaults(fn=cmd_leaderboard)
+    vc = add("valuationcheck", help="which price the 10-minute valuations used (hold one coin, do not trade)")
+    vc.add_argument("--hours", type=float, default=2.0, help="how far back to look (default 2)")
+    vc.set_defaults(fn=cmd_valuationcheck)
     pc = add("pricecheck", help="compare the platform's prices with Coinbase for a few minutes (no trades)")
     pc.add_argument("--minutes", type=float, default=10.0, help="how long (default 10)")
     pc.add_argument("--interval", type=float, default=5.0, help="seconds between samples (default 5)")
