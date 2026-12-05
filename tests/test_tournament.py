@@ -81,3 +81,15 @@ def test_ties_at_one_million_follow_the_platform_order():
         c.wins_ties = False
     out = evaluate(1_000_000.0, cash, [cash], idle, 20, 24, STATS, n_sims=2000, seed=1, exposure_sd=0.0)
     assert out[0].p_target == 1.0                 # the old, too friendly assumption
+
+
+def test_valuation_spikes_can_lift_long_teams_over_a_cash_team():
+    """Two hours left, we are $200 above a fully long rival, both just at the $1M wall."""
+    rival = [Competitor("r", "Rival", 999_800.0, 1.0, 0.0, switch_rate_h=0.0)]
+    cash = Allocation("Hold (current)", 0.0, 0.0)
+    calm = MarketStats(1e-6, 1e-6, 0.85)                  # no market moves, only the valuation spike
+    plain = evaluate(1_000_000.0, cash, [cash], rival, 1, 2, calm, n_sims=20000, seed=2, exposure_sd=0.0)
+    spiky = evaluate(1_000_000.0, cash, [cash], rival, 1, 2, calm, n_sims=20000, seed=2, exposure_sd=0.0,
+                     valuation_spike=(0.15, 0.007))
+    assert plain[0].p_target == 1.0
+    assert spiky[0].p_target == pytest.approx(0.85, abs=0.02)   # a spiked final valuation lifts the rival past us

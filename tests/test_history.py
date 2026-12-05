@@ -87,3 +87,16 @@ def test_field_sees_every_recorded_team(tmp_path):
     assert len(field.exposures) == 12                # not just the platform's top 5
     totals = sorted(round(e.total, 1) for e in field.exposures)
     assert totals[0] == 0.0 and totals[-1] == 1.0
+
+
+def test_stale_values_under_a_new_stamp_are_not_saved(tmp_path):
+    """Live behaviour: the new valuation time appears before the leaderboard shows the new values."""
+    board = Board()
+    rec = RankingRecorder(board, str(tmp_path / "h.jsonl"))
+    rec.poll()
+    board.stamp = "2026-12-05T05:20:09.000Z"          # new time, leaderboard not updated yet
+    assert rec.poll() is None
+    board.values["t5"] = 1_004_000.0                  # now the new values arrive
+    saved = rec.poll()
+    assert saved["createdAt"] == board.stamp
+    assert any(x["latestBaseCurrencyBalance"] == "1004000.0" for x in saved["snapshot"])

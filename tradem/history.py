@@ -70,8 +70,11 @@ class RankingRecorder:
             if key == self.last_key and self.last_stamp and (now.timestamp() - parse_iso(self.last_stamp)) < 600:
                 return None
             stamp = iso_utc(now)
-        elif stamp == self.last_stamp and key == self.last_key:
-            return None   # nothing new since the last save
+        elif key == self.last_key:
+            # Same values as last time. Either nothing changed, or (seen live) the platform has
+            # stamped a new valuation but the leaderboard still shows the previous values for up
+            # to a minute. Wait for the new values instead of saving stale ones under a new time.
+            return None
         record = {"createdAt": stamp, "snapshot": snapshot}
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path, "a") as fh:

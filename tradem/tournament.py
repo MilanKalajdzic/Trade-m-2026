@@ -123,7 +123,8 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
              competitors: Sequence[Competitor], target_rank: int, horizon_h: float, stats: MarketStats, *,
              n_sims: int = 20000, seed: int | None = 7, view_btc: float = 0.0, view_eth: float = 0.0,
              loan_nights: int = 0, exposure_sd: float | None = None,
-             extra_var: tuple[float, float] = (0.0, 0.0), mix_tau_h: float | None = None) -> list[Outcome]:
+             extra_var: tuple[float, float] = (0.0, 0.0), mix_tau_h: float | None = None,
+             valuation_spike: tuple[float, float] | None = None) -> list[Outcome]:
     """Score every candidate. Best first (highest chance of top K, then expected value).
 
     mix_tau_h: if set, each competitor switches, with probability 1 - exp(-horizon/tau), to
@@ -134,6 +135,12 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
     rng = np.random.default_rng(seed)
     rb, re = simulate_market(n_sims, horizon_h, stats, view_btc=view_btc, view_eth=view_eth,
                              extra_var=extra_var, rng=rng)
+    if valuation_spike:
+        # The final leaderboard valuation may use the platform's spiked price (about +0.7%,
+        # about 15% of the time per coin). It lifts every holder of that coin, us included.
+        p, size = valuation_spike
+        rb = rb + (rng.random(n_sims) < p) * size * (1.0 + rb)
+        re = re + (rng.random(n_sims) < p) * size * (1.0 + re)
     comps = [c for c in competitors if np.isfinite(c.value) and c.value > 0]
     if comps:
         v = np.array([c.value for c in comps])

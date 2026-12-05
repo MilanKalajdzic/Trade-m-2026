@@ -130,3 +130,13 @@ the same value are not ordered by name or id (probably registration order), and 
 unique (three names appear twice), so the bot identifies teams by id. Any trade leaves us a few
 dollars below the idle wall, so a round with many idle teams is won by finishing even slightly
 above $1,000,000.
+
+**Valuation check (Dec 5, holding 11.23 BTC + $500k, no trades, 11 valuations 08:30-10:20 Polish
+time):** 2 of 11 valuations priced BTC about 0.66% above Coinbase (08:40 and 09:00); the other 9
+were within -0.15% to +0.05%. So the leaderboard itself uses the spiky price: the final valuation
+has roughly a 15% chance per coin of crediting every holder about 0.7% times their share in that
+coin. The optimizer now includes this when ranking (it matters near the $1M wall, where gaps can be
+a few dollars).
+
+Also seen: when a new valuation time appears, the live leaderboard keeps showing the previous
+values for up to a minute. The recorder now waits for the new values instead of saving stale ones.

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from .client import TradeMClient, TradeMError, find_wallets
-from .config import CET, COINS, ROUNDS
+from .config import CET, COINS, ROUNDS, VALUATION_SPIKE_P, VALUATION_SPIKE_SIZE
 from .events import Event, events_between, extra_variance
 from .executor import Holdings
 from .exposure import Panel, TeamExposure, estimate_exposures, parse_timeline
@@ -291,5 +291,5 @@ def advise(account: Account, field: Field, me_id: str | None, ctx: MarketContext
     candidates = default_candidates(current, competitors, target_rank, allow_short=allow_short)
     outcomes = evaluate(account.value, current, candidates, competitors, target_rank, horizon_h, ctx.stats,
                         n_sims=n_sims, view_btc=views["BTC"], view_eth=views["ETH"], loan_nights=loan_nights,
-                        extra_var=extra)
+                        extra_var=extra, valuation_spike=(VALUATION_SPIKE_P, VALUATION_SPIKE_SIZE))
     return Advice(outcomes, current, competitors, views, source, events, loan_nights)

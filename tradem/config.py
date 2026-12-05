@@ -55,6 +55,9 @@ START_VALUE = 1_000_000.0
 LOAN_FEE = float(os.environ.get("TRADEM_LOAN_FEE", "0.02"))
 LOAN_DAILY_INTEREST = 0.10    # ASSUMPTION: 10% per day, charged at 00:00 (admin panel text)
 VALUATION_INTERVAL_MIN = 10   # the platform snapshots every portfolio every 10 minutes
+# Live check (Dec 5): 2 of 11 valuations used a price about 0.7% above the market (platform spikes).
+VALUATION_SPIKE_P = 0.15      # chance, per coin, that a valuation catches a spike
+VALUATION_SPIKE_SIZE = 0.007  # how much higher the coin is valued then
 
 COINS = ("BTC", "ETH")
 

@@ -44,9 +44,9 @@ def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: fl
 
     Assumes we held `usd` dollars and `coin_units` of a single coin, unchanged, the whole time.
     """
-    out = []
     if coin_units <= 0:
-        return out
+        return []
+    latest: dict[float, float] = {}     # several records can share a time: the last one is right
     for rec in records:
         for e in rec.get("snapshot") or []:
             if str(e.get("id")) == str(team_id):
@@ -54,8 +54,8 @@ def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: fl
                     value = float(e.get("latestBaseCurrencyBalance"))
                 except (TypeError, ValueError):
                     continue
-                out.append((parse_iso(rec["createdAt"]), (value - usd) / coin_units))
-    out.sort()
+                latest[parse_iso(rec["createdAt"])] = (value - usd) / coin_units
+    out = sorted(latest.items())
     return out
 
 

@@ -41,3 +41,11 @@ def test_last_live_trade_skips_dry_runs_and_tests(tmp_path):
     append_trade_log(path, "DRY", "SELL", "BTC", 1, 1, 1, "skipped")
     append_trade_log(path, "TEST", "SELL", "BTC", 1, 1, 1, "ok", "selftest")
     assert last_live_trade(path) == first
+
+
+def test_implied_prices_keep_the_last_record_per_time():
+    stamp = "2026-12-05T08:50:09.000Z"
+    recs = [{"createdAt": stamp, "snapshot": [{"id": "us", "latestBaseCurrencyBalance": str(500_000 + 10 * 45_080.87)}]},
+            {"createdAt": stamp, "snapshot": [{"id": "us", "latestBaseCurrencyBalance": str(500_000 + 10 * 44_694.53)}]}]
+    imp = implied_prices(recs, "us", 500_000, 10)
+    assert len(imp) == 1 and round(imp[0][1], 2) == 44_694.53
