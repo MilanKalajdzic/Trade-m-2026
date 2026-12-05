@@ -318,8 +318,9 @@ def _sleep_recording(seconds: float, recorder) -> None:
     while True:
         try:
             rec = recorder.poll()
-            if rec:
+            if rec and rec["createdAt"] != getattr(recorder, "printed_stamp", None):
                 print(f"  (saved leaderboard: {len(rec['snapshot'])} teams at {rec['createdAt']})")
+                recorder.printed_stamp = rec["createdAt"]
         except Exception as exc:
             print(f"  (could not save the leaderboard: {exc})")
         left = end - time.time()
@@ -545,6 +546,7 @@ def cmd_watch_lockin(args) -> None:
     print(f"Lock-in strategy, checking every {interval}s ({mode}). Lock level ${lock_level():,.2f}. Ctrl+C to stop.\n")
     alerter.send(f"Watch started: lock-in strategy ({mode}), lock level ${lock_level():,.2f}.")
     last_reason, last_rank_check, rank_txt = None, 0.0, ""
+    last_state, last_print = None, 0.0     # print on changes, otherwise every 10 minutes
     while True:
         try:
             acc = engine.load_account(client)
@@ -559,7 +561,11 @@ def cmd_watch_lockin(args) -> None:
                 rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
                 rank_txt = f"  rank {rank}/{len(ranking)}" if rank else ""
                 last_rank_check = time.time()
-            print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  BTC {acc.weights[0]:.0%} ETH {acc.weights[1]:.0%}{rank_txt}  {reason}")
+            state = (target is not None, reason.split(" ")[0], rank_txt)
+            if state != last_state or time.time() - last_print >= 600:
+                print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  BTC {acc.weights[0]:.0%} ETH {acc.weights[1]:.0%}"
+                      f"{rank_txt}  {reason}")
+                last_state, last_print = state, time.time()
             if target is not None:
                 if not args.auto:
                     if reason != last_reason:

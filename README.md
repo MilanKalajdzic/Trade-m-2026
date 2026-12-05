@@ -120,9 +120,20 @@ changes, when we cross the cutoff, every trade, short warnings near midnight, an
 
 ## Running it 24/7
 
-Each round runs 120 hours straight. Run `watch` on a small cloud server, not a laptop that goes
-to sleep. With tmux on Linux: `tmux new -s casino`, start `python bot.py watch --auto --live`,
-then press Ctrl+B then D to leave it running. `tmux attach -t casino` brings it back.
+Each round runs 120 hours straight, so the bot must not stop.
+
+**Auto-restart:** these scripts restart the bot 30 seconds after it stops (crash, network drop):
+
+- Windows: `powershell -ExecutionPolicy Bypass -File scripts\run_forever.ps1`
+- Linux server (inside tmux): `./scripts/run_forever.sh`
+
+Both run `watch --auto --live` unless you pass other arguments.
+
+**Windows must not sleep:** Settings, System, Power, set "When plugged in, put my device to sleep
+after" to Never, keep the laptop plugged in, and set closing the lid to "Do nothing" (or keep it
+open). A small cloud server is safer than a laptop: the same `run_forever.sh` works there.
+
+Only run the bot on **one** machine at a time, or two copies will trade against each other.
 
 ## Assumptions to confirm on Discord
 
