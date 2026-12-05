@@ -1,11 +1,11 @@
 """End-to-end check of the bot against the real platform, with tiny amounts.
 
   python bot.py selftest                  read-only: login, wallets, prices, leaderboard, loans
-  python bot.py selftest --live           + buy $10 of BTC and sell it back, measuring the fee
+  python bot.py selftest --live           + two $1,000 BTC round trips, measuring the real cost per trade
   python bot.py selftest --live --short   + open a $20 ETH short and close it again
 
 Each step prints OK or FAIL with the raw answer, so the output can be pasted for debugging.
-The live steps cost a few cents in fees (and about $0.40 of loan fee for the short).
+The trade test costs a few dollars of virtual money in fees (about $0.45 for the short).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from .config import FEE, LOAN_FEE
+from .config import FEE, LOAN_FEE, floor_coin
 from .executor import append_trade_log, min_rate
 from .shorts import ShortDesk, active_loan, parse_loans
 
@@ -67,8 +67,18 @@ def _tx_detail(resp: Any) -> dict:
     return node if isinstance(node, dict) else {}
 
 
+def _coinbase_spot(coin: str) -> float:
+    try:
+        from .market import Coinbase
+        return Coinbase(timeout=5).spot(coin)
+    except Exception:
+        return float("nan")
+
+
 def run_selftest(client: Any, *, live: bool = False, short: bool = False, account_id: str | None = None,
-                 out: Callable[[str], None] = print, log_path: str = "logs/trades.csv") -> Report:
+                 out: Callable[[str], None] = print, log_path: str = "logs/trades.csv",
+                 history_path: str = "logs/ranking_history.jsonl", trade_usd: float = 1000.0,
+                 rounds: int = 2) -> Report:
     rep = Report(out)
     out(f"Self-test {'(LIVE: tiny real trades)' if live else '(read-only)'} at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC\n")
 
@@ -121,15 +131,19 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
         if tl:
             snaps = sorted(tl, key=lambda x: str(x.get("createdAt") or ""))
             counts = [len(x.get("snapshot") or []) for x in snaps]
-            order = "newest first" if str(tl[0].get("createdAt")) > str(tl[-1].get("createdAt")) else "oldest first"
-            rep.raw("history", {"oldest": snaps[0].get("createdAt"), "newest": snaps[-1].get("createdAt"),
-                                "teams per snapshot": counts, "API order": order}, 600)
             covered = counts[-1] >= len(ranking)
-            rep.step("history covers every team", covered,
-                     f"newest snapshot has {counts[-1]} of {len(ranking)} teams" +
-                     ("" if covered else ": the position estimator cannot see the missing teams"))
+            rep.step("history coverage", True, f"the platform's history has {counts[-1]} of {len(ranking)} teams" +
+                     ("" if covered else "; the bot records the full leaderboard itself while watch or record runs"))
     except Exception as exc:
         rep.step("leaderboard history", False, str(exc))
+
+    try:
+        from .history import RankingRecorder
+        saved = RankingRecorder(client, history_path).poll()
+        rep.step("leaderboard recorder", True, f"saved {len(saved['snapshot'])} teams at {saved['createdAt']}"
+                 if saved else "already up to date")
+    except Exception as exc:
+        rep.step("leaderboard recorder", False, str(exc))
 
     try:
         loans_raw = client.loans(account_id)
@@ -141,45 +155,67 @@ def run_selftest(client: Any, *, live: bool = False, short: bool = False, accoun
         rep.step("loans list", False, str(exc))
 
     if not live:
-        out("\nRead-only checks done. Run with --live to test a $10 trade.")
+        out("\nRead-only checks done. Run with --live to measure the real trading cost.")
         return rep
 
     # ---------------------------------------------------------------- live trade
     if os.path.exists("STOP"):
         rep.step("kill switch", False, "a STOP file exists: delete it to run live tests")
         return rep
-    before = _balances(client, account_id)
-    p = prices["BTC"]
-    spend = 10.0
+    start_bal = _balances(client, account_id)
+    usd_id, btc_id = start_bal["USD"]["id"], start_bal["BTC"]["id"]
+    costs: list[float] = []
+    spent = received = 0.0
+    held = 0.0
     try:
-        resp = client.create_transaction(before["USD"]["id"], before["BTC"]["id"], spend, min_rate("BUY", p))
-        append_trade_log(log_path, "LIVE", "BUY", "BTC", spend, spend, min_rate("BUY", p), "ok", "selftest")
-        mid = _balances(client, account_id)
-        got = mid["BTC"]["balance"] - before["BTC"]["balance"]
-        paid = before["USD"]["balance"] - mid["USD"]["balance"]
-        fee = 1 - got * p / paid if paid > 0 else float("nan")
-        rep.step("buy $10 of BTC", got > 0, f"paid ${paid:.2f}, got {got:.8f} BTC, implied fee {fee:.3%} "
-                                            f"(we assume {FEE:.2%})")
-        rep.raw("trade response", resp)
-        detail = _tx_detail(resp)
-        if detail:
-            rep.raw("trade fields", sorted(detail.keys()), 400)
+        for i in range(rounds):
+            pb, cbp = client.rate("BTC"), _coinbase_spot("BTC")
+            resp = client.create_transaction(usd_id, btc_id, trade_usd, min_rate("BUY", pb))
+            tx = _tx_detail(resp)
+            got = float(tx.get("amountToDestWallet") or 0.0)
+            rate = float(tx.get("exchangeRate") or 0.0)
+            fill = 1.0 / rate if rate > 0 else (trade_usd / got if got else float("nan"))
+            held += got
+            spent += trade_usd
+            append_trade_log(log_path, "LIVE", "BUY", "BTC", trade_usd, trade_usd, min_rate("BUY", pb), "ok", "selftest")
+            cost = fill / pb - 1.0
+            costs.append(cost)
+            rep.step(f"buy ${trade_usd:,.0f} of BTC ({i + 1}/{rounds})", got > 0,
+                     f"platform ${pb:,.2f}, Coinbase ${cbp:,.2f}, filled at ${fill:,.2f}: cost {cost:+.3%}, got {got} BTC")
+            if i == 0:
+                rep.raw("trade response", resp, 500)
+            pb2 = client.rate("BTC")
+            amount = floor_coin("BTC", got)
+            resp = client.create_transaction(btc_id, usd_id, amount, min_rate("SELL", pb2))
+            tx = _tx_detail(resp)
+            back = float(tx.get("amountToDestWallet") or 0.0)
+            rate = float(tx.get("exchangeRate") or 0.0)
+            fill = rate if rate > 0 else (back / amount if amount else float("nan"))
+            held -= amount
+            received += back
+            append_trade_log(log_path, "LIVE", "SELL", "BTC", amount, back, min_rate("SELL", pb2), "ok", "selftest")
+            cost = 1.0 - fill / pb2
+            costs.append(cost)
+            rep.step(f"sell it back ({i + 1}/{rounds})", back > 0,
+                     f"platform ${pb2:,.2f}, filled at ${fill:,.2f}: cost {cost:+.3%}, got ${back:,.2f}")
     except Exception as exc:
-        rep.step("buy $10 of BTC", False, str(exc))
+        rep.step("live trade test", False, f"{exc}. Check the app: we may still hold {held:.5f} BTC from the test.")
         return rep
-
-    try:
-        p2 = client.rate("BTC")
-        resp = client.create_transaction(before["BTC"]["id"], before["USD"]["id"], got, min_rate("SELL", p2))
-        append_trade_log(log_path, "LIVE", "SELL", "BTC", got, got * p2, min_rate("SELL", p2), "ok", "selftest")
-        after = _balances(client, account_id)
-        back = after["USD"]["balance"] - mid["USD"]["balance"]
-        fee2 = 1 - back / (got * p2) if got > 0 else float("nan")
-        rep.step("sell it back", back > 0, f"got ${back:.2f} back, implied fee {fee2:.3%}; "
-                                           f"round trip cost ${paid - back:.2f}")
-    except Exception as exc:
-        rep.step("sell it back", False, f"{exc}. We still hold {got:.8f} BTC from the test: sell it in the app.")
-        return rep
+    after = _balances(client, account_id)
+    avg = sum(costs) / len(costs)
+    total = start_bal["USD"]["balance"] - after["USD"]["balance"]
+    unexplained = (start_bal["USD"]["balance"] - spent + received) - after["USD"]["balance"]
+    rep.step("measured trading cost", True,
+             f"{avg:.3%} per trade on average over {len(costs)} trades (the bot assumes {FEE:.2%}); "
+             f"test cost ${total:,.2f}")
+    rep.step("no hidden fees", abs(unexplained) < 0.02,
+             "USD balance matches the trades" if abs(unexplained) < 0.02 else
+             f"USD is ${unexplained:,.2f} lower than the trades explain: a separate fee may be charged")
+    if avg < FEE * 0.6:
+        out(f"       -> Real cost looks lower than {FEE:.2%}. Ask the organizers; if confirmed, put "
+            f"TRADEM_FEE={max(avg, 0.0):.4f} in .env so the optimizer trades with the right cost.")
+    elif avg > FEE * 1.4:
+        out(f"       -> Real cost looks higher than {FEE:.2%}: put TRADEM_FEE={avg:.4f} in .env.")
 
     if not short:
         out("\nLive trade test done. Run with --live --short to test a $20 short.")

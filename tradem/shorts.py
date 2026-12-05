@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import CET, FEE, LOAN_FEE, MIN_TRADE_USD
+from .config import CET, FEE, LOAN_FEE, MIN_TRADE_USD, STEP_DECIMALS, ceil_coin, floor_coin
 from .executor import Order, append_trade_log, min_rate
 
 
@@ -73,7 +73,7 @@ def minutes_to_midnight(now: datetime | None = None) -> float:
 def plan_open(coin: str, usd_notional: float, price: float, *, fee: float = FEE,
               slippage: float = 0.005) -> tuple[float, Order]:
     """Coins to borrow, and the sell order that turns them into USD."""
-    coins = math.floor(usd_notional / price * 1e8) / 1e8
+    coins = floor_coin(coin, usd_notional / price)
     return coins, Order("SELL", coin, coins, coins * price, min_rate("SELL", price, fee, slippage))
 
 
@@ -85,9 +85,12 @@ def plan_close(loan: Loan, coin_balance: float, price: float, *, fee: float = FE
     us a few satoshis short of the repayment.
     """
     need = loan.remaining - coin_balance
-    if need <= 0:
+    if need <= 1e-12:
         return None
-    usd = math.ceil(need * price * (1 + fee) * (1 + buffer) * 100) / 100
+    # The platform rounds the coins we receive down to its step, so buy one step extra.
+    step = 10.0 ** -STEP_DECIMALS[loan.coin]
+    coins = ceil_coin(loan.coin, need) + step
+    usd = math.ceil(coins * price * (1 + fee) * (1 + buffer) * 100) / 100
     usd = max(usd, MIN_TRADE_USD)
     return Order("BUY", loan.coin, usd, usd, min_rate("BUY", price, fee, slippage))
 

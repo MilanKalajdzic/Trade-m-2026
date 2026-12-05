@@ -18,8 +18,9 @@ def test_switching_coins_sells_first_then_buys_with_the_proceeds():
     eth = 1_000_000 / 2450
     orders = plan_rebalance(Holdings(0, 0, eth), PRICES, 1, 0)
     assert [(o.side, o.coin) for o in orders] == [("SELL", "ETH"), ("BUY", "BTC")]
-    assert orders[0].amount_from_source == pytest.approx(eth)
-    assert orders[1].amount_from_source == pytest.approx(1_000_000 * 0.9975, abs=0.01)
+    sold = 408.1632                                   # rounded down to the platform's 0.0001 ETH step
+    assert orders[0].amount_from_source == sold
+    assert orders[1].amount_from_source == pytest.approx(sold * 2450 * 0.9975, abs=0.01)
 
 
 def test_small_drift_inside_the_band_does_nothing():
@@ -104,3 +105,10 @@ def test_daily_trade_budget(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="budget"):
         ex.execute(plan_rebalance(Holdings(1_000_000, 0, 0), PRICES, 1, 0))
     assert len(client.sent) == 1
+
+
+def test_sell_amounts_respect_the_platform_steps():
+    h = Holdings(0, 1.234567891, 3.98765432)
+    orders = plan_rebalance(h, PRICES, 0.0, 0.0)
+    amounts = {o.coin: o.amount_from_source for o in orders}
+    assert amounts == {"BTC": 1.23456, "ETH": 3.9876}

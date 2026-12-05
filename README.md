@@ -66,7 +66,7 @@ With your login:
 
 | Command | What it does |
 |---|---|
-| `python bot.py selftest` | Checks login, wallets, prices, leaderboard and loans. `--live` adds a $10 buy and sell (measures the real fee), `--live --short` a $20 short. Run this first. |
+| `python bot.py selftest` | Checks login, wallets, prices, leaderboard, loans and the leaderboard recorder. `--live` adds two $1,000 BTC round trips that measure the real cost per trade; `--live --short` also tests a $20 short. Run this first. |
 | `python bot.py discover` | Signs in and saves the raw API answers to `logs/discover.json`. |
 | `python bot.py status` | Holdings, value, exposure, open short, rank, the team at the cutoff. |
 | `python bot.py field` | Every team's estimated position, trade count, and whether it is idle. |
@@ -74,7 +74,8 @@ With your login:
 | `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
 | `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs `advise` every 10 minutes, logs it, sends Discord alerts. |
+| `python bot.py watch` | Runs `advise` every 10 minutes, records the full leaderboard, logs it, sends Discord alerts. |
+| `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
 | `python bot.py watch --auto --live` | Also trades when the best position beats holding by 5+ points. |
 
 Options for `advise`, `watch` and `demo`:
@@ -83,6 +84,13 @@ Options for `advise`, `watch` and `demo`:
 - `--allow-short` adds shorts (50% and 100%, BTC or ETH) to the menu.
 - `--view-btc -0.03` overrides the trend view with your own expected move. `--no-signal` turns it off.
 - `--no-events` ignores FOMC / CPI. `--hours-left 5` overrides the time left.
+
+## Keep the recorder running
+
+The platform's own leaderboard history only contains the top 5 teams. The bot saves the full
+leaderboard (all teams) after every 10-minute valuation, to `logs/ranking_history.jsonl`, while
+`watch` or `record` runs. The position estimator can only see teams for the time it was recorded,
+so start `watch` (or `record`) before the round begins and keep it running on one machine.
 
 ## Safety
 

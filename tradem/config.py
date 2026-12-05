@@ -3,7 +3,25 @@
 Values marked ASSUMPTION come from the platform's web app code or from our reading of
 the rules, not from an official spec. Confirm them on the organizers' Discord.
 """
+import math
+import os
 from datetime import datetime, timedelta, timezone
+
+
+def load_dotenv(path: str = ".env") -> None:
+    """Read KEY=VALUE lines from a .env file in the current folder. Real environment variables win."""
+    if not os.path.exists(path):
+        return
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.split(" #")[0].strip().strip('"').strip("'"))
+
+
+load_dotenv()   # so settings like TRADEM_FEE below see the .env file
 
 BASE_URL = "https://platform.tradem.online"
 
@@ -11,8 +29,24 @@ BASE_URL = "https://platform.tradem.online"
 # and in the platform's own web app, so it is not a secret.
 FIREBASE_API_KEY = "AIzaSyBOEvN4OzAePlFp1fSRKWJlioA9r2WPZHw"
 
-FEE = 0.0025                  # 0.25% per trade (web app: "Instant execution, 0.25% fee")
+# 0.25% per trade is what the web app shows. Live tests suggest the real cost may be lower;
+# measure it with `python bot.py selftest --live` and set TRADEM_FEE in .env if it differs.
+FEE = float(os.environ.get("TRADEM_FEE", "0.0025"))
 MIN_TRADE_USD = 5.0           # web app constant MIN_TRANSACTION_USD
+# Coin amounts are rounded down to these steps by the platform (web app currency config).
+STEP_DECIMALS = {"BTC": 5, "ETH": 4}
+MIN_COIN = {"BTC": 1e-5, "ETH": 1e-4}
+
+
+def floor_coin(coin: str, amount: float) -> float:
+    """Round a coin amount down to the platform's step (BTC 0.00001, ETH 0.0001)."""
+    k = 10 ** STEP_DECIMALS[coin]
+    return math.floor(amount * k + 1e-9) / k
+
+
+def ceil_coin(coin: str, amount: float) -> float:
+    k = 10 ** STEP_DECIMALS[coin]
+    return math.ceil(amount * k - 1e-9) / k
 START_VALUE = 1_000_000.0
 LOAN_FEE = 0.02               # 2% provision fee, paid in USD when a loan is disbursed
 LOAN_DAILY_INTEREST = 0.10    # ASSUMPTION: 10% per day, charged at 00:00 (admin panel text)

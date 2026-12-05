@@ -13,6 +13,7 @@ from .config import CET, COINS, ROUNDS
 from .events import Event, events_between, extra_variance
 from .executor import Holdings
 from .exposure import Panel, TeamExposure, estimate_exposures, parse_timeline
+from .history import DEFAULT_PATH as DEFAULT_HISTORY, load_history
 from .market import DEFAULT_STATS, Coinbase, MarketStats, fetch_hourly, price_asof, realized_stats
 from .shorts import parse_loans
 from .signals import View, ewma_vol, trend_score, view_from_score
@@ -23,15 +24,8 @@ log = logging.getLogger(__name__)
 
 def load_env(path: str = ".env") -> None:
     """Read KEY=VALUE lines from a .env file. Real environment variables win."""
-    if not os.path.exists(path):
-        return
-    with open(path) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    from .config import load_dotenv
+    load_dotenv(path)
 
 
 def make_client() -> TradeMClient:
@@ -143,10 +137,15 @@ class Field:
     snapshot_prices: dict[str, float]   # Coinbase prices at the latest leaderboard snapshot
 
 
-def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: datetime | None = None) -> Field:
+def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: datetime | None = None,
+                history_path: str | None = DEFAULT_HISTORY) -> Field:
+    """Exposures of every team. Uses our recorded full leaderboard (logs/ranking_history.jsonl)
+    plus the platform's own history, which only covers the top 5 teams."""
     end = now or datetime.now(timezone.utc)
     start = end - timedelta(hours=hours)
-    panel = parse_timeline(client.ranking_timeline(start, end))
+    timeline = load_history(history_path, start, end) if history_path else []
+    timeline += client.ranking_timeline(start, end)
+    panel = parse_timeline(timeline)
     if len(panel.times) < 2:
         return Field(panel, [], {})
     t0 = datetime.fromtimestamp(panel.times[0] - 600, tz=timezone.utc)

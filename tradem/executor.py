@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from .config import COINS, FEE, MIN_TRADE_USD
+from .config import COINS, FEE, MIN_COIN, MIN_TRADE_USD, floor_coin
 
 log = logging.getLogger(__name__)
 
@@ -104,10 +104,12 @@ def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: flo
             continue
         if diff < 0:
             if target[coin] == 0:
-                amount = holdings.coin(coin)
+                amount = floor_coin(coin, holdings.coin(coin))
             else:
-                amount = min(holdings.coin(coin), -diff * value / prices[coin])
+                amount = floor_coin(coin, min(holdings.coin(coin), -diff * value / prices[coin]))
             notional = amount * prices[coin]
+            if amount < MIN_COIN[coin]:
+                continue
             if notional >= min_trade_usd:
                 sells.append(Order("SELL", coin, amount, notional, min_rate("SELL", prices[coin], fee, slippage)))
         elif diff > 0:

@@ -16,6 +16,7 @@ With your trade'm login (.env):
   python bot.py short       open a short with a loan, e.g. --coin ETH --weight 0.5
   python bot.py cover       close the open short
   python bot.py watch       advise every 10 minutes; trade with --auto --live
+  python bot.py record      only save the full leaderboard history (watch does this too)
 
 Trading is a dry run unless you pass --live. Create a file named STOP to block all trades.
 """
@@ -105,7 +106,7 @@ def cmd_demo(args) -> None:
     cb = Coinbase()
     print(f"Fake leaderboard: {args.teams} teams on the last {args.hours:g} hours of real Coinbase prices.\n")
     demo = DemoPlatform(cb, hours=args.hours, n_teams=args.teams)
-    field = engine.build_field(demo, cb, hours=args.hours)
+    field = engine.build_field(demo, cb, hours=args.hours, history_path=None)
     print(f"{'team':<34} {'value':>12} {'est BTC':>8} {'est ETH':>8} {'last 1h':>8} {'true BTC':>9} {'true ETH':>9}")
     for e in field.exposures:
         tb, te = demo.truth[e.team_id]
@@ -195,11 +196,13 @@ def cmd_selftest(args) -> None:
 
     client = engine.make_client()
     if args.live and not args.yes:
-        what = "buy $10 of BTC and sell it back" + (", then open and close a $20 ETH short" if args.short else "")
+        what = (f"make two ${args.size:,.0f} BTC round trips (costs a few dollars of fees)"
+                + (", then open and close a $20 ETH short" if args.short else ""))
         if input(f"This will {what} for real. Type YES to continue: ").strip() != "YES":
             print("Cancelled.")
             return
-    rep = run_selftest(client, live=args.live, short=args.short, log_path=os.path.join(LOG_DIR, "trades.csv"))
+    rep = run_selftest(client, live=args.live, short=args.short, log_path=os.path.join(LOG_DIR, "trades.csv"),
+                       trade_usd=args.size)
     print("\n" + ("ALL CHECKS PASSED" if rep.all_ok else "SOME CHECKS FAILED: paste this whole output to Claude"))
 
 
@@ -303,6 +306,33 @@ def _advise_once(client, cb, ctx, args):
     return acc, advice, k, horizon, rank, len(ranking)
 
 
+def _sleep_recording(seconds: float, recorder) -> None:
+    """Sleep, but save every new leaderboard valuation in the meantime (checked each minute)."""
+    end = time.time() + seconds
+    while True:
+        try:
+            rec = recorder.poll()
+            if rec:
+                print(f"  (saved leaderboard: {len(rec['snapshot'])} teams at {rec['createdAt']})")
+        except Exception as exc:
+            print(f"  (could not save the leaderboard: {exc})")
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(60.0, left))
+
+
+def cmd_record(args) -> None:
+    from tradem.history import RankingRecorder
+
+    client = engine.make_client()
+    recorder = RankingRecorder(client)
+    print(f"Saving every new leaderboard valuation to {recorder.path}. Leave this running (Ctrl+C to stop).")
+    print("watch does the same while it runs; use this when watch is not running.")
+    while True:
+        _sleep_recording(3600, recorder)
+
+
 def cmd_advise(args) -> None:
     client = engine.make_client()
     cb = Coinbase()
@@ -395,9 +425,12 @@ def _execute(client, acc, action, args, alerter: Alerter) -> None:
 
 
 def cmd_watch(args) -> None:
+    from tradem.history import RankingRecorder
+
     client = engine.make_client()
     cb = Coinbase()
     alerter = Alerter()
+    recorder = RankingRecorder(client)
     ctx, ctx_time = _context(cb), time.time()
     settings = Settings(auto=args.auto, auto_cover=args.auto or args.auto_cover, allow_short=args.allow_short,
                         min_edge=args.min_edge, cooldown_min=args.cooldown, guard_min=args.guard)
@@ -448,7 +481,7 @@ def cmd_watch(args) -> None:
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
-        time.sleep(sleep_seconds(args.interval, has_loan, minutes_to_midnight(), args.guard))
+        _sleep_recording(sleep_seconds(args.interval, has_loan, minutes_to_midnight(), args.guard), recorder)
 
 
 # ------------------------------------------------------------------------ main
@@ -499,11 +532,13 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(fn=cmd_backtest)
 
     t = add("selftest", help="check everything against the real platform (tiny trades with --live)")
-    t.add_argument("--live", action="store_true", help="also buy $10 of BTC and sell it back")
+    t.add_argument("--live", action="store_true", help="also measure the real trading cost with two round trips")
+    t.add_argument("--size", type=float, default=1000.0, help="USD per test trade (default 1000)")
     t.add_argument("--short", action="store_true", help="with --live: also open and close a $20 ETH short")
     t.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     t.set_defaults(fn=cmd_selftest)
 
+    add("record", help="save the full leaderboard every 10 minutes (watch does this too)").set_defaults(fn=cmd_record)
     add("discover", help="sign in and dump raw API answers").set_defaults(fn=cmd_discover)
     add("status", help="holdings, value, open short and rank").set_defaults(fn=cmd_status)
 

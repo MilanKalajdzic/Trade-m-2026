@@ -1,12 +1,18 @@
 """The self-test against a fake platform that behaves like the real one should."""
+import math
+
 import pytest
 
 from tradem.selftest import run_selftest
 
 
+STEPS = {"BTC": 5, "ETH": 4}
+
+
 class FakePlatform:
-    def __init__(self, fee=0.0025, team_on_board=True):
+    def __init__(self, fee=0.0025, team_on_board=True, hidden_fee=0.0):
         self.fee = fee
+        self.hidden_fee = hidden_fee
         self.prices = {"BTC": 44_000.0, "ETH": 1_400.0}
         self.bal = {"USD": 1_000_000.0, "BTC": 0.0, "ETH": 0.0}
         self.ids = {"USD": "wu", "BTC": "wb", "ETH": "we"}
@@ -36,15 +42,23 @@ class FakePlatform:
         return [{"createdAt": "2026-12-05T10:00:00.000Z", "snapshot": self.ranking()}]
 
     def create_transaction(self, src, dst, amount, rate):
+        """Answers like the live platform: a list under "transaction", coins rounded down to the step."""
         code = {v: k for k, v in self.ids.items()}
         s, d = code[src], code[dst]
-        if self.bal[s] < amount:
+        if self.bal[s] < amount - 1e-12:
             raise RuntimeError("insufficient balance")
-        price = self.prices[d] if s == "USD" else self.prices[s]
-        got = amount / price * (1 - self.fee) if s == "USD" else amount * price * (1 - self.fee)
+        if s == "USD":
+            ex_rate = (1 - self.fee) / self.prices[d]                 # coins per USD
+            got = math.floor(amount * ex_rate * 10 ** STEPS[d]) / 10 ** STEPS[d]
+        else:
+            ex_rate = self.prices[s] * (1 - self.fee)                 # USD per coin
+            got = math.floor(amount * ex_rate * 100) / 100
         self.bal[s] -= amount
         self.bal[d] += got
-        return {"transaction": {"attributes": {"amountFromSourceWallet": amount, "amountToDestWallet": got}}}
+        if s == "USD":
+            self.bal["USD"] -= self.hidden_fee
+        return {"transaction": [{"amountFromSourceWallet": str(amount), "amountToDestWallet": str(got),
+                                 "exchangeRate": str(ex_rate), "state": "done"}]}
 
     def loans(self, account_id):
         return {"data": self.loans_list}
@@ -70,6 +84,7 @@ class FakePlatform:
 
 def run(platform, tmp_path, monkeypatch, **kw):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tradem.selftest._coinbase_spot", lambda coin: float("nan"))   # stay offline
     monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
     lines = []
     rep = run_selftest(platform, out=lines.append, **kw)
@@ -86,10 +101,20 @@ def test_read_only_checks_pass_and_trade_nothing(tmp_path, monkeypatch):
 def test_live_trade_measures_the_fee(tmp_path, monkeypatch):
     p = FakePlatform(fee=0.0025)
     rep, text = run(p, tmp_path, monkeypatch, live=True)
-    assert rep.all_ok
-    assert "implied fee 0.250%" in text
-    assert p.bal["BTC"] == pytest.approx(0.0, abs=1e-12)
-    assert 999_999.9 < p.bal["USD"] < 1_000_000
+    assert rep.all_ok, text
+    assert "0.250% per trade on average over 4 trades" in text
+    assert p.bal["BTC"] < 1e-4                          # only rounding dust is left
+    assert 999_985 < p.bal["USD"] < 1_000_000           # four 0.25% fees on $1,000
+
+
+def test_lower_real_fee_is_reported(tmp_path, monkeypatch):
+    rep, text = run(FakePlatform(fee=0.0008), tmp_path, monkeypatch, live=True)
+    assert "0.080% per trade" in text and "TRADEM_FEE=0.0008" in text
+
+
+def test_hidden_fee_is_caught(tmp_path, monkeypatch):
+    rep, text = run(FakePlatform(hidden_fee=2.5), tmp_path, monkeypatch, live=True)
+    assert not rep.all_ok and "separate fee" in text
 
 
 def test_live_short_opens_and_closes(tmp_path, monkeypatch):

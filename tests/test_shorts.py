@@ -21,6 +21,15 @@ def test_parse_loans_and_find_the_active_one():
     assert (loan.id, loan.coin, loan.remaining) == ("L1", "ETH", 80.0)
 
 
+def test_loan_and_cover_amounts_respect_steps():
+    coins, _ = plan_open("BTC", 1_000.0, 44_628.38)
+    assert coins == 0.02240                         # 0.0224075... rounded down to 0.00001 BTC
+    loan = Loan("L", "BTC", 0.02240, 0.0, False)
+    buy = plan_close(loan, coin_balance=0.0, price=44_628.38, fee=0.0, buffer=0.0)
+    got = int(buy.amount_from_source / 44_628.38 * 1e5) / 1e5   # what the platform would credit
+    assert got >= 0.02240
+
+
 def test_minutes_to_midnight_in_polish_time():
     assert minutes_to_midnight(datetime(2026, 12, 9, 23, 40, tzinfo=CET)) == pytest.approx(20)
     assert minutes_to_midnight(datetime(2026, 12, 9, 0, 0, tzinfo=CET)) == pytest.approx(24 * 60)
@@ -31,7 +40,8 @@ def test_plan_open_and_close():
     assert coins == 50.0 and sell.side == "SELL" and sell.amount_from_source == 50.0
     loan = Loan("L", "ETH", 50.0, 0.0, False)
     buy = plan_close(loan, coin_balance=0.0, price=2_000.0)
-    assert buy.side == "BUY" and buy.amount_from_source == pytest.approx(50 * 2000 * 1.0025 * 1.002, abs=0.01)
+    # One extra 0.0001 ETH step, because the platform rounds received coins down.
+    assert buy.side == "BUY" and buy.amount_from_source == pytest.approx(50.0001 * 2000 * 1.0025 * 1.002, abs=0.01)
     assert plan_close(loan, coin_balance=50.0, price=2_000.0) is None
 
 
