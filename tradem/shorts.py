@@ -1,7 +1,7 @@
 """Short selling through the platform's loans.
 
 How a short works here:
-  open:  borrow coins (2% fee, paid in USD when the loan is disbursed), then sell them for USD
+  open:  borrow coins (loan fee about 0.2%, paid in USD when the loan opens), then sell them for USD
   close: buy back the coins still owed, then repay the loan
 Interest is 10% per day, charged at 00:00 Polish time. So a short should be closed before
 midnight and, if still wanted, opened again after it ("rolling" costs 2.5% a day, not 10%).
