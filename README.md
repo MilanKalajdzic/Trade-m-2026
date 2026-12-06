@@ -142,6 +142,11 @@ round starts and the hour after each round ends, and moves on to the finals by i
 after" to Never, keep the laptop plugged in, and set closing the lid to "Do nothing" (or keep it
 open). A small cloud server is safer than a laptop: the same `run_forever.sh` works there.
 
+**Do not click inside the bot's PowerShell window.** Clicking (or selecting text to copy) puts it
+in "Select" mode (the title bar says so), which **pauses the bot** until you press Esc. A pause
+over 23:40 would leave a short open at midnight. Turn it off: right-click the title bar,
+Properties (and Defaults), untick "QuickEdit Mode". The bot prints a warning when it was paused.
+
 Only run the bot on **one** machine at a time, or two copies will trade against each other.
 
 ## Assumptions to confirm on Discord

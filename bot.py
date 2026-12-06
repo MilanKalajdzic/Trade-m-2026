@@ -853,7 +853,15 @@ def cmd_watch_bellman(args) -> None:
     alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
     plan, plan_t0, p_best, rank_txt = None, 0.0, float("nan"), ""
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
+    last_cycle = time.time()
     while True:
+        stalled = time.time() - last_cycle - interval
+        last_cycle = time.time()
+        if stalled > 300:
+            msg = (f"The bot was paused for {stalled / 60:.0f} minutes. On Windows: the computer slept, or "
+                   f"someone clicked in this window (QuickEdit 'Select' mode pauses the program: press Esc).")
+            print(f"!! {msg}")
+            alerter.send(msg, key="stall", cooldown_s=1800)
         try:
             acc = _account(client)
             value = _rule_value(acc, cb, args.max_dev)
@@ -877,10 +885,23 @@ def cmd_watch_bellman(args) -> None:
                                        reopen_after_min=chase.REOPEN_AFTER_MIN, round_over=round_over,
                                        last_switch=last_switch, now_s=time.time(),
                                        cooldown_min=20.0 if args.cooldown is None else args.cooldown)
-            shown = (step.action, step.target, rank_txt)
+            reason, p_here = step.reason, p_best
+            if plan is not None and step.action == "hold":
+                # Say why we hold: the best switch and how much it would add, vs the threshold.
+                chances = plan.chances(value, acc.prices["ETH"])
+                here = bellman.nearest_position(eth_exposure, plan.exposures)
+                if here == plan.from_pos:
+                    p_here = float(chances[here])
+                    best = int(np.argmax(chances))
+                    if best != here:
+                        gain = (chances[best] - chances[here]) * 100
+                        reason = (f"holding {bellman.position_name(plan.exposures[here])}: "
+                                  f"{bellman.position_name(plan.exposures[best])} would add only "
+                                  f"{gain:.2f} points (switch threshold {args.sticky * 100:.2f})")
+            shown = (step.action, step.target, rank_txt, reason)
             if shown != last_shown or time.time() - last_print >= 600:
                 print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  "
-                      f"P(top {k}) {p_best:.1%}  {step.reason}")
+                      f"P(top {k}) {p_here:.1%}  {reason}")
                 last_shown, last_print = shown, time.time()
             if step.action in ("switch", "roll_close"):
                 if not args.auto:
@@ -1089,8 +1110,9 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--goal-rank", type=int, default=None,
                    help="bellman: finish in the top this many (default: 20 elimination, 3 final)")
     w.add_argument("--replan", type=float, default=60.0, help="bellman: minutes between re-plans (default 60)")
-    w.add_argument("--sticky", type=float, default=0.002,
-                   help="bellman: switch only for this much more chance (default 0.002 = 0.2 points)")
+    w.add_argument("--sticky", type=float, default=0.001,
+                   help="bellman: switch only for this much more chance (default 0.001 = 0.1 points, "
+                        "as backtested; 0 acts on any gain)")
     w.add_argument("--direction", choices=["long", "short"], default=os.environ.get("TRADEM_DIRECTION", "short"),
                    help="chase short ETH (default: a loan, rolled every midnight) or long ETH. Or TRADEM_DIRECTION")
     w.add_argument("--target", type=float, default=None,
