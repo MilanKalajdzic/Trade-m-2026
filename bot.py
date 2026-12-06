@@ -851,6 +851,9 @@ def cmd_watch_bellman(args) -> None:
           f"{args.replan:g} min. Round: {round_name} (then the next round by itself). "
           f"Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
     alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
+    if not args.auto or not args.live:
+        print("!! " + ("ADVICE ONLY" if not args.auto else "DRY RUN") + ": this run does NOT trade. "
+              "To trade, start it with: python bot.py watch --auto --live\n")
     plan, plan_t0, p_best, rank_txt = None, 0.0, float("nan"), ""
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
     last_cycle = time.time()
@@ -900,7 +903,8 @@ def cmd_watch_bellman(args) -> None:
                                   f"{gain:.2f} points (switch threshold {args.sticky * 100:.2f})")
             shown = (step.action, step.target, rank_txt, reason)
             if shown != last_shown or time.time() - last_print >= 600:
-                print(f"{datetime.now():%H:%M:%S}  ${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  "
+                tag = "" if args.auto and args.live else ("[advice only] " if not args.auto else "[dry run] ")
+                print(f"{datetime.now():%H:%M:%S}  {tag}${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  "
                       f"P(top {k}) {p_here:.1%}  {reason}")
                 last_shown, last_print = shown, time.time()
             if step.action in ("switch", "roll_close"):

@@ -131,10 +131,12 @@ Each round runs 120 hours straight, so the bot must not stop.
 
 **Auto-restart:** these scripts restart the bot 30 seconds after it stops (crash, network drop):
 
-- Windows: `powershell -ExecutionPolicy Bypass -File scripts\run_forever.ps1`
+- Windows: `scripts\run_forever.bat` (or `powershell -ExecutionPolicy Bypass -File scripts\run_forever.ps1`)
 - Linux server (inside tmux): `./scripts/run_forever.sh`
 
-Both run `watch --auto --live` (the Bellman controller) unless you pass other arguments. Leave it
+All three run `watch --auto --live` (the Bellman controller) unless you pass other arguments, which
+go to `bot.py` unchanged: `scripts\run_forever.bat watch --auto --live --sticky 0`. Check the
+"starting:" line, and that the bot does not print "ADVICE ONLY". Leave it
 running: it plays practice until the elimination starts, goes quiet for the half hour before each
 round starts and the hour after each round ends, and moves on to the finals by itself.
 
