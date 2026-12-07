@@ -843,6 +843,21 @@ def _bellman_execute(client, acc, step, args, alerter) -> None:
     alerter.send(mode + step.reason)
 
 
+def _status_message(value: float, eth_exposure: float, position: str, chance: float, k: int, rank: int | None,
+                    n: int | None, round_name: str, hours_left: float) -> str:
+    """The periodic Discord status: proof of life plus where we stand."""
+    from tradem.config import START_VALUE
+    goal = "1st place" if k == 1 else f"the top {k}"
+    odds = f"{chance:.1%}" if chance == chance else "n/a"
+    if rank:
+        board = f"leaderboard #{rank}/{n}" + (" (shown with our short's cash, not its debt)" if eth_exposure < -0.02 else "")
+    else:
+        board = "leaderboard rank unknown"
+    left = f"{hours_left:.0f}h left in the {round_name}" if hours_left > 0 else f"the {round_name} is over"
+    return (f"Status: ${value:,.2f} ({value / START_VALUE - 1:+.2%}), {position} (ETH {eth_exposure:+.0%}), "
+            f"chance of {goal} {odds}, {board}, {left}.")
+
+
 def cmd_watch_bellman(args) -> None:
     """Bellman controller: re-solve the plan every hour from the live field, act on it every minute."""
     from tradem import bellman, chase
@@ -866,6 +881,7 @@ def cmd_watch_bellman(args) -> None:
         print("!! " + ("ADVICE ONLY" if not args.auto else "DRY RUN") + ": this run does NOT trade. "
               "To trade, start it with: python bot.py watch --auto --live\n")
     plan, plan_t0, p_best, rank_txt = None, 0.0, float("nan"), ""
+    rank, n_teams, last_status = None, None, 0.0
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
     last_cycle = time.time()
     held = None             # the position the bot last moved to (a short drifts as ETH moves)
@@ -891,10 +907,10 @@ def cmd_watch_bellman(args) -> None:
                 alerter.send(f"Moved on to the {name} round (top {k}).")
             round_over = now > rnd["end"] or quiet
             if not round_over and (plan is None or time.time() - plan_t0 >= args.replan * 60):
-                plan, p_best, rank, n = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args,
-                                                       held=held)
+                plan, p_best, rank, n_teams = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args,
+                                                             held=held)
                 plan_t0 = time.time()
-                rank_txt = f"  rank {rank}/{n}" if rank else ""
+                rank_txt = f"  rank {rank}/{n_teams}" if rank else ""
             mins = minutes_to_midnight()
             step = bellman.decide_live(plan, (time.time() - plan_t0) / 3600.0, value, acc.prices["ETH"], eth_exposure,
                                        minutes_to_midnight=mins, roll_before_min=chase.roll_before(now, rnd["end"], mins),
@@ -914,6 +930,12 @@ def cmd_watch_bellman(args) -> None:
                         reason = (f"holding {bellman.position_name(plan.exposures[here])}: "
                                   f"{bellman.position_name(plan.exposures[best])} would add only "
                                   f"{gain:.2f} points (switch threshold {args.sticky * 100:.2f})")
+            if args.status_every > 0 and time.time() - last_status >= args.status_every * 3600:
+                here_e = plan.exposures[bellman.position_index(eth_exposure, plan.exposures, held=held)] \
+                    if plan is not None else bellman.EXPOSURES[bellman.position_index(eth_exposure, held=held)]
+                alerter.send(_status_message(value, eth_exposure, bellman.position_name(here_e), p_here, k, rank,
+                                             n_teams, round_name, (rnd["end"] - now).total_seconds() / 3600.0))
+                last_status = time.time()
             shown = (step.action, step.target, rank_txt, reason)
             if shown != last_shown or time.time() - last_print >= 600:
                 tag = "" if args.auto and args.live else ("[advice only] " if not args.auto else "[dry run] ")
@@ -1134,6 +1156,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="bellman: on (default) subtracts other teams' open loans from their leaderboard values, "
                         "like the final ranking; off takes the leaderboard as shown (more risk to beat "
                         "teams that only look ahead). Or TRADEM_LOAN_CORRECTION")
+    w.add_argument("--status-every", type=float, default=4.0,
+                   help="bellman: hours between Discord status messages (default 4; 0 turns them off)")
     w.add_argument("--replan", type=float, default=15.0,
                    help="bellman: minutes between re-plans from the latest leaderboard (default 15; "
                         "between re-plans it still acts every minute on our value and ETH's price)")

@@ -56,3 +56,12 @@ def test_watch_defaults_to_short(monkeypatch):
     assert bot.build_parser().parse_args(["watch"]).direction == "short"
     monkeypatch.setenv("TRADEM_DIRECTION", "long")
     assert bot.build_parser().parse_args(["watch"]).direction == "long"
+
+
+def test_status_message():
+    msg = bot._status_message(1_012_345.678, -0.95, "short", 0.913, 20, 2, 59, "elimination", 50.4)
+    assert msg == ("Status: $1,012,345.68 (+1.23%), short (ETH -95%), chance of the top 20 91.3%, "
+                   "leaderboard #2/59 (shown with our short's cash, not its debt), 50h left in the elimination.")
+    msg = bot._status_message(1_000_000.0, 0.0, "cash", float("nan"), 1, None, None, "final", -1.0)
+    assert "chance of 1st place n/a" in msg and "rank unknown" in msg and "the final is over" in msg
+    assert bot.build_parser().parse_args(["watch"]).status_every == 4.0
