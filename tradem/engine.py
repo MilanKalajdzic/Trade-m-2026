@@ -150,11 +150,17 @@ class Field:
 
 
 def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: datetime | None = None,
-                history_path: str | None = DEFAULT_HISTORY) -> Field:
+                history_path: str | None = DEFAULT_HISTORY, since: datetime | None = None) -> Field:
     """Exposures of every team. Uses our recorded full leaderboard (logs/ranking_history.jsonl)
-    plus the platform's own history, which only covers the top 5 teams."""
+    plus the platform's own history, which only covers the top 5 teams.
+
+    since: the current round's start. The window never reaches back before it: the accounts are
+    reset then, and a practice value jumping to exactly $1M would look like a team trading.
+    """
     end = now or datetime.now(timezone.utc)
     start = end - timedelta(hours=hours)
+    if since is not None and since <= end:
+        start = max(start, since)
     timeline = load_history(history_path, start, end) if history_path else []
     timeline += client.ranking_timeline(start, end)
     panel = parse_timeline(timeline)

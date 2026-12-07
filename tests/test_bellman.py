@@ -218,3 +218,29 @@ def test_a_sure_top_k_never_opens_a_position_even_without_a_threshold():
 def test_goals_per_round():
     from tradem.config import ROUNDS
     assert ROUNDS["elimination"]["goal_rank"] == 20 and ROUNDS["final"]["goal_rank"] == 1
+
+
+def test_a_drifted_short_is_still_the_short_the_bot_chose():
+    short, half = B.EXPOSURES.index(-0.97), B.EXPOSURES.index(-0.5)
+    assert B.position_index(-0.72) == half                      # nearest entry alone would say half short
+    assert B.position_index(-0.72, held=-0.97) == short          # ETH fell 15% since we shorted
+    assert B.position_index(-0.3, held=-0.97) == B.position_index(-0.3)   # too far: something else happened
+    assert B.position_index(0.5, held=-0.97) == B.EXPOSURES.index(0.5)
+    step = B.decide_live(_Plan(-0.97), 0.0, WALL, 2000.0, -0.72, minutes_to_midnight=600, roll_before_min=20,
+                         held=-0.97)
+    assert step.action == "hold"                                 # no pointless close and reopen
+
+
+def test_field_history_starts_at_the_round_start():
+    from tradem.engine import build_field
+
+    class Client:
+        def ranking_timeline(self, start, end):
+            self.start = start
+            return []
+    c = Client()
+    now = datetime(2026, 12, 7, 2, 0, tzinfo=CET)
+    build_field(c, None, now=now, history_path=None, since=datetime(2026, 12, 7, 0, 0, tzinfo=CET))
+    assert c.start == datetime(2026, 12, 7, 0, 0, tzinfo=CET)    # not 20:00 the evening before
+    build_field(c, None, now=now, history_path=None, since=datetime(2026, 12, 14, 0, 0, tzinfo=CET))
+    assert c.start == now - timedelta(hours=6)                   # a round that has not started: no limit

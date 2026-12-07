@@ -152,6 +152,16 @@ def nearest_position(eth_weight: float, exposures: Sequence[float] = EXPOSURES) 
     return int(np.argmin([abs(eth_weight - e) for e in exposures]))
 
 
+def position_index(eth_weight: float, exposures: Sequence[float] = EXPOSURES, held: float | None = None) -> int:
+    """Which position we hold. A short keeps its coins, so its weight drifts as ETH moves (a 97%
+    short is about -72% after ETH falls 15%): if the weight is still within a drift band of the
+    position the bot last chose, that is the position, not the nearest menu entry."""
+    if held is not None and held in exposures and held != 0.0 and eth_weight * held > 0 \
+            and 0.6 * abs(held) <= abs(eth_weight) <= 1.5 * abs(held):
+        return list(exposures).index(held)
+    return nearest_position(eth_weight, exposures)
+
+
 def switch_cost(e_from: float, e_to: float, fee: float = FEE, loan_fee: float = LOAN_FEE) -> float:
     """Fraction of our value lost by moving from one ETH weight to another.
 
@@ -350,7 +360,8 @@ class LiveStep:
 def decide_live(plan: Plan | None, plan_age_h: float, value: float, eth_price: float, eth_exposure: float, *,
                 minutes_to_midnight: float, roll_before_min: float, reopen_after_min: float = 10.0,
                 round_over: bool = False, last_switch: tuple | None = None,
-                now_s: float = 0.0, cooldown_min: float = 20.0, moved: float = 0.005) -> LiveStep:
+                now_s: float = 0.0, cooldown_min: float = 20.0, moved: float = 0.005,
+                held: float | None = None) -> LiveStep:
     """What to do this minute.
 
     Rules on top of the plan: shorts are closed before midnight (and when the round is over), no
@@ -360,7 +371,8 @@ def decide_live(plan: Plan | None, plan_age_h: float, value: float, eth_price: f
     last_switch: (time in seconds, from weight, to weight, ETH price) of our last switch.
     """
     exposures = plan.exposures if plan is not None else EXPOSURES
-    current = exposures[nearest_position(eth_exposure, exposures)]
+    here = position_index(eth_exposure, exposures, held)
+    current = exposures[here]
     if round_over:
         if eth_exposure < -0.02:
             return LiveStep("roll_close", 0.0, current, "round over: buy back the short")
@@ -371,7 +383,7 @@ def decide_live(plan: Plan | None, plan_age_h: float, value: float, eth_price: f
                         f"midnight in {minutes_to_midnight:.0f} min: close the short (10% interest at 00:00)")
     if plan is None:
         return LiveStep("wait", current, current, "no plan yet")
-    j = plan.action(plan_age_h, value, eth_price, nearest_position(eth_exposure, exposures))
+    j = plan.action(plan_age_h, value, eth_price, here)
     target = exposures[j]
     if target == current:
         return LiveStep("hold", current, current, f"{position_name(current)} is still the best position")
