@@ -764,7 +764,11 @@ def _field_competitors(client, cb, acc, ranking, since=None):
             continue
         v = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
         idle = v == START_VALUE                 # never traded: stays exactly at $1M
-        out.append(Competitor(str(e.get("id")), str(e.get("name")), v, 0.0, 0.0,
+        w_eth = 0.0
+        if v > 1.35 * START_VALUE:              # shown with an open loan (proceeds counted, debt not):
+            w_eth = -min(1.0, v / START_VALUE - 1.0)    # most likely a short of that size, worth about $1M
+            v = START_VALUE
+        out.append(Competitor(str(e.get("id")), str(e.get("name")), v, 0.0, w_eth,
                               switch_rate_h=switch_rate(0, 0.0, idle), w_sd=0.0 if idle else 0.3,
                               wins_ties=str(e.get("id")) in winners))
     return out, me

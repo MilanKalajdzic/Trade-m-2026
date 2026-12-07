@@ -303,3 +303,9 @@ round instead of 2), which its plan already pays for. The finals shorting-field 
 tails, the others t(4); a rerun with the final settings follows. Caveat: the fields are our
 assumptions, and the controller's edge comes from reading the field, so it depends on the
 leaderboard history being recorded (keep `watch` or `record` running).
+
+**Update (Dec 7): loans in the final ranking.** The organizers confirmed that the final ranking
+subtracts open loans (only the live leaderboard shows them without the debt). The bot now keeps a
+short through a round's last 23:50 valuation and closes it at 23:52, and it reads the field with
+loans subtracted: a jump of more than +25% between two 10-minute snapshots is a loan being taken
+(market moves cannot do that), and the debt is tracked in ETH at each snapshot's price.

@@ -244,3 +244,19 @@ def test_field_history_starts_at_the_round_start():
     assert c.start == datetime(2026, 12, 7, 0, 0, tzinfo=CET)    # not 20:00 the evening before
     build_field(c, None, now=now, history_path=None, since=datetime(2026, 12, 14, 0, 0, tzinfo=CET))
     assert c.start == now - timedelta(hours=6)                   # a round that has not started: no limit
+
+
+def test_leaderboard_values_get_open_loans_subtracted():
+    from tradem.exposure import Panel, correct_loans
+    times = np.arange(8) * 600.0
+    eth = np.array([1500, 1500, 1500, 1500, 1450, 1400, 1400, 1400], float)
+    shorter = [1e6, 1e6, 1e6, 1.97e6, 1.97e6, 1.97e6, None, None]
+    coins = 0.97e6 / 1500                                   # 646.67 ETH borrowed and sold at $1,500
+    shorter[6] = shorter[7] = 1.97e6 - coins * 1400         # repaid at $1,400: real value stays
+    idle = [1e6] * 8
+    p = Panel(times, ["S", "I"], {"S": "S", "I": "I"}, np.array([shorter, idle], float).T)
+    v = correct_loans(p, eth).values
+    assert v[3, 0] == pytest.approx(1e6)                    # the moment of the loan: no gain at all
+    assert v[5, 0] == pytest.approx(1.97e6 - coins * 1400)  # ETH fell: the short made money
+    assert v[7, 0] == pytest.approx(v[5, 0])                # after repaying: same real value
+    assert np.all(v[:, 1] == 1e6)                           # an idle team is untouched

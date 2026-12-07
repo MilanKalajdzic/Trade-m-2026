@@ -105,11 +105,12 @@ so start `watch` (or `record`) before the round begins and keep it running on on
 - **Kill switch:** a file named `STOP` in the repo folder blocks every trade. Windows:
   `New-Item STOP` (remove with `Remove-Item STOP`). Mac/Linux: `touch STOP`.
 - **Midnight guard:** with `--auto`, `watch` closes any short 20 minutes before 00:00 Polish time
-  (15 minutes on a round's last night, so it is closed before the 23:50 valuation) and reopens it
+  (8 minutes on a round's last night: after the 23:50 valuation) and reopens it
   after midnight if the plan still wants it. Without `--auto`, it sends a Discord warning.
-- **No loan at a valuation that counts:** the leaderboard does not subtract open loans (a platform
-  bug we reported and do not use). The bot closes shorts before every round ends and stays quiet
-  around round starts and ends.
+- **Loans on the leaderboard:** the live leaderboard does not subtract open loans; the organizers
+  confirmed the final ranking does. The bot subtracts other teams' loans when it reads the field,
+  keeps a short through the last 23:50 valuation, closes it at 23:52 (before the midnight interest),
+  and stays quiet around round starts and ends.
 - **Daily budget:** at most 12 live trades a day unless you pass `--max-trades`.
 - **Price guard:** the platform ignores the price limit we send, and its price sometimes jumps
   about 1% above the real market for a few seconds. Before every trade (and every $100k chunk of

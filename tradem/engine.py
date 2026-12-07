@@ -12,7 +12,7 @@ from .client import TradeMClient, TradeMError, find_wallets
 from .config import CET, COINS, ROUNDS, VALUATION_SPIKE_P, VALUATION_SPIKE_SIZE
 from .events import Event, events_between, extra_variance
 from .executor import Holdings
-from .exposure import Panel, TeamExposure, estimate_exposures, parse_timeline
+from .exposure import Panel, TeamExposure, correct_loans, estimate_exposures, parse_timeline
 from .history import DEFAULT_PATH as DEFAULT_HISTORY, load_history
 from .market import DEFAULT_STATS, Coinbase, MarketStats, fetch_hourly, price_asof, realized_stats
 from .shorts import parse_loans
@@ -172,6 +172,7 @@ def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: dat
     for coin in COINS:
         times, closes = cb.closes(coin, t0, t1, granularity=60)
         at[coin] = price_asof(times, closes, panel.times, max_gap=600)
+    panel = correct_loans(panel, at["ETH"])        # the leaderboard does not subtract open loans
     exposures = estimate_exposures(panel, at["BTC"], at["ETH"])
     return Field(panel, exposures, {c: float(at[c][-1]) for c in COINS})
 

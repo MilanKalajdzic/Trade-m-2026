@@ -21,9 +21,9 @@ penalty: we trade with the house at the live price. It is a timing and tournamen
 - **Loans let us short:** borrow BTC or ETH (up to about 100% of the portfolio), sell it, buy it
   back later. The app shows a 2% fee; we measured 0.2%, taken from USD when the loan opens. 10%
   interest at every 00:00 (Polish time), which we never pay: shorts are rolled. One loan at a time.
-- **The leaderboard does not subtract open loans** (a platform bug, reported, not used). Teams
-  with an open short show their USD from the sale as value. The bot never has a loan open at a
-  valuation that can count.
+- **The live leaderboard does not subtract open loans**, but the organizers confirmed (Dec 7) that
+  the final ranking does. Teams with an open short show the cash from the sale as value; the bot
+  detects those jumps and subtracts the debt when it reads the field.
 - **Leaderboard history:** every portfolio is valued every 10 minutes and everyone can see it.
   `python bot.py field` turns it into every team's BTC/ETH position.
 

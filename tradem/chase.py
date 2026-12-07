@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from .config import FEE, START_VALUE
 
 ROLL_BEFORE_MIN = 20.0     # close a short this many minutes before midnight
-LAST_NIGHT_ROLL_BEFORE_MIN = 15.0   # a round's last night: close at 23:45, before the 23:50 valuation
+LAST_NIGHT_ROLL_BEFORE_MIN = 8.0    # a round's last night: close at 23:52, after the 23:50 valuation
 REOPEN_AFTER_MIN = 10.0    # open it again this many minutes after midnight
 
 
@@ -73,9 +73,9 @@ def refresh_state(state: ChaseState, now: datetime, round_start: datetime) -> bo
 def roll_before(now: datetime, round_end: datetime, minutes_to_midnight: float) -> float:
     """Minutes before midnight at which a short is closed.
 
-    On a round's last night the short is kept open a little longer (until 23:45), but it is still
-    closed before the 23:50 valuation, with 5 minutes to spare for a retry: no loan may be open at
-    a valuation that can count (the leaderboard does not subtract loans).
+    On a round's last night the short is kept through the 23:50 valuation (the organizers confirmed
+    the final ranking subtracts loans) and closed at 23:52, with 8 minutes to spare before the 10%
+    midnight interest.
     """
     if now <= round_end and (round_end - now).total_seconds() / 60.0 < minutes_to_midnight + 1.0:
         return LAST_NIGHT_ROLL_BEFORE_MIN

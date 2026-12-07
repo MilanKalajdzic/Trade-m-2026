@@ -180,6 +180,35 @@ def spiked_intervals(panel: Panel, rb: np.ndarray, re: np.ndarray, exps: list["T
     return flags
 
 
+def correct_loans(panel: Panel, eth_at: np.ndarray, jump: float = 0.25) -> Panel:
+    """Values with open loans subtracted, like the final ranking (the live leaderboard does not).
+
+    A team that borrows coins and sells them jumps up by the loan's value between two snapshots
+    (more than +25% in 10 minutes, impossible from market moves) and stays there; repaying drops
+    it back. The debt is tracked in ETH (the coin most teams short) at the price of each snapshot.
+    Loans under 25% of a team's value are not detected.
+    """
+    raw = panel.values
+    vals = raw.copy()
+    eth_at = np.asarray(eth_at, dtype=float)
+    drop = -jump / (1.0 + jump)
+    for j in range(raw.shape[1]):
+        debt, prev = 0.0, float("nan")
+        for t in range(raw.shape[0]):
+            v, p = raw[t, j], eth_at[t] if t < len(eth_at) else float("nan")
+            if not (np.isfinite(v) and np.isfinite(p) and p > 0):
+                continue
+            if np.isfinite(prev) and prev > 0:
+                change = v / prev - 1.0
+                if change > jump:                       # borrowed and sold: proceeds show up as cash
+                    debt += (v - prev) / p
+                elif change < drop and debt > 0:        # bought back and repaid
+                    debt = max(0.0, debt - (prev - v) / p)
+            prev = v
+            vals[t, j] = v - debt * p
+    return Panel(panel.times, panel.team_ids, panel.names, vals)
+
+
 def estimate_exposures(panel: Panel, btc_at: np.ndarray, eth_at: np.ndarray, *,
                        window: int = 36, half_life: float = 12.0, min_obs: int = 6,
                        tilt_prior_sd: float = 0.7, recent_obs: int = 6, spike_filter: bool = True,
