@@ -162,7 +162,7 @@ The optimizer adds this volatility automatically when an event falls before the 
 | Before Dec 6 | Register (deadline Dec 6). Run `demo`, `signal`, `backtest`. Set up the server and the Discord webhook. |
 | Now to Dec 6 | `watch --auto --live` running 24/7 with the auto-restart script (it plays practice, so we see it work). |
 | Dec 7 to 11 | Leave it running. Check its hourly plan lines and `field` twice a day. Extra attention around FOMC (Dec 9) and CPI (Dec 10). |
-| Dec 11 (last day) | It closes any short at 23:45 and stays quiet for an hour after the end. |
+| Dec 11 (last day) | It keeps a short through the 23:50 valuation, closes it at 23:52, and stays quiet for an hour after the end. |
 | Dec 14 to 18 | It moves on to the finals by itself (top 3; restart with `--goal-rank 1` to play for 1st only). |
 
 ## Questions for the organizers' Discord
