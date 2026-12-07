@@ -740,7 +740,7 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
     return True
 
 
-def _field_competitors(client, cb, acc, ranking, since=None):
+def _field_competitors(client, cb, acc, ranking, since=None, loans: bool = True):
     """The other teams as the optimizer sees them (estimated weights, how often they trade).
     Falls back to leaderboard values with no exposure when there is not enough history yet.
     since: the round's start (history from before the account reset is not used)."""
@@ -750,7 +750,8 @@ def _field_competitors(client, cb, acc, ranking, since=None):
         print("  !! Could not find our team on the leaderboard, so it counts as a competitor. "
               "Set TRADEM_TEAM_ID or TRADEM_TEAM_NAME in .env (python bot.py leaderboard shows the ids).")
     try:
-        comps = engine.to_competitors(engine.build_field(client, cb, since=since), me, acc.prices, ranking)
+        comps = engine.to_competitors(engine.build_field(client, cb, since=since, loans=loans), me, acc.prices,
+                                      ranking)
     except Exception as exc:
         print(f"  (could not estimate the field: {exc})")
         comps = []
@@ -765,7 +766,7 @@ def _field_competitors(client, cb, acc, ranking, since=None):
         v = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
         idle = v == START_VALUE                 # never traded: stays exactly at $1M
         w_eth = 0.0
-        if v > 1.35 * START_VALUE:              # shown with an open loan (proceeds counted, debt not):
+        if loans and v > 1.35 * START_VALUE:    # shown with an open loan (proceeds counted, debt not):
             w_eth = -min(1.0, v / START_VALUE - 1.0)    # most likely a short of that size, worth about $1M
             v = START_VALUE
         out.append(Competitor(str(e.get("id")), str(e.get("name")), v, 0.0, w_eth,
@@ -781,7 +782,7 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     from tradem import bellman
     from tradem.events import extra_variance
     ranking = client.ranking()
-    comps, me = _field_competitors(client, cb, acc, ranking, since=rnd["start"])
+    comps, me = _field_competitors(client, cb, acc, ranking, since=rnd["start"], loans=args.loan_correction == "on")
     ctx = _context(cb)
     hours = max(1, _math.ceil((rnd["end"] - now).total_seconds() / 3600.0))
     stats, sigma, vol_src = ctx.stats, ctx.stats.vol_eth_h, "EWMA"
@@ -808,7 +809,8 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     best = int(np.argmax(chances))
     menu = " | ".join(f"{bellman.position_name(e)} {c:.1%}" for e, c in zip(plan.exposures, chances))
     rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
-    print(f"  Plan for the top {k}: {hours}h left, {len(comps)} other teams, ETH vol "
+    print(f"  Plan for the top {k}: {hours}h left, {len(comps)} other teams "
+          f"({'loans subtracted' if args.loan_correction == 'on' else 'values as shown, loans not subtracted'}), ETH vol "
           f"{stats.vol_eth_h * _math.sqrt(24):.1%}/day ({vol_src}), solved in {time.time() - t0:.1f}s"
           + (f", we are #{rank}" if rank else ""))
     print(f"  Chance of the top {k} if we switch now: {menu}  -> best: {bellman.position_name(plan.exposures[best])}")
@@ -1128,6 +1130,10 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--goal-rank", type=int, default=None,
                    help="bellman: finish in the top this many (default: 20 in the elimination to qualify, "
                         "1 in the finals: only 1st place counts)")
+    w.add_argument("--loan-correction", choices=["on", "off"], default=os.environ.get("TRADEM_LOAN_CORRECTION", "on"),
+                   help="bellman: on (default) subtracts other teams' open loans from their leaderboard values, "
+                        "like the final ranking; off takes the leaderboard as shown (more risk to beat "
+                        "teams that only look ahead). Or TRADEM_LOAN_CORRECTION")
     w.add_argument("--replan", type=float, default=15.0,
                    help="bellman: minutes between re-plans from the latest leaderboard (default 15; "
                         "between re-plans it still acts every minute on our value and ETH's price)")

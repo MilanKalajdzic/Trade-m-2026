@@ -40,6 +40,9 @@ def test_watch_defaults_to_the_bellman_controller(monkeypatch):
     args = bot.build_parser().parse_args(["watch"])
     assert args.strategy == "bellman" and args.interval is None and args.goal_rank is None
     assert bot.build_parser().parse_args(["watch", "--strategy", "lockin"]).strategy == "lockin"
+    monkeypatch.delenv("TRADEM_LOAN_CORRECTION", raising=False)
+    assert bot.build_parser().parse_args(["watch"]).loan_correction == "on"
+    assert bot.build_parser().parse_args(["watch", "--loan-correction", "off"]).loan_correction == "off"
 
 
 def test_roll_test_option():

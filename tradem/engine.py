@@ -150,10 +150,12 @@ class Field:
 
 
 def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: datetime | None = None,
-                history_path: str | None = DEFAULT_HISTORY, since: datetime | None = None) -> Field:
+                history_path: str | None = DEFAULT_HISTORY, since: datetime | None = None,
+                loans: bool = True) -> Field:
     """Exposures of every team. Uses our recorded full leaderboard (logs/ranking_history.jsonl)
     plus the platform's own history, which only covers the top 5 teams.
 
+    loans: subtract other teams' open loans (detected from the leaderboard), like the final ranking.
     since: the current round's start. The window never reaches back before it: the accounts are
     reset then, and a practice value jumping to exactly $1M would look like a team trading.
     """
@@ -172,7 +174,8 @@ def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: dat
     for coin in COINS:
         times, closes = cb.closes(coin, t0, t1, granularity=60)
         at[coin] = price_asof(times, closes, panel.times, max_gap=600)
-    panel = correct_loans(panel, at["ETH"])        # the leaderboard does not subtract open loans
+    if loans:                                      # the leaderboard does not subtract open loans
+        panel = correct_loans(panel, at["ETH"])
     exposures = estimate_exposures(panel, at["BTC"], at["ETH"])
     return Field(panel, exposures, {c: float(at[c][-1]) for c in COINS})
 
