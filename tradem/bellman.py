@@ -230,8 +230,9 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
     p_now = np.empty((npos, nx, nm), np.float32)
     cost_shift = np.array([[math.log1p(-switch_cost(a, b, fee, loan_fee)) for b in ex] for a in ex])
     # Ties (e.g. every position is a sure top K) go to the position we hold, then to less risk:
-    # never to whichever position happens to come first in the list.
-    tie_break = np.array([-1e-6 * abs(e) for e in ex], np.float32)[:, None, None]
+    # never to whichever position happens to come first in the list. A short in a tie is closed
+    # (its nightly roll costs money for nothing), so shorts lose ties even when we hold one.
+    tie_break = np.array([-1e-6 * abs(e) - (3e-5 if e < 0 else 0.0) for e in ex], np.float32)[:, None, None]
     moves = (np.arange(2 * k_max + 1) - k_max) * dm
     kernels: dict[float, np.ndarray] = {}
     acc = np.empty((nx, nm), np.float32)

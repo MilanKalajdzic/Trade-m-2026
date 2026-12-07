@@ -211,6 +211,8 @@ def test_a_sure_top_k_never_opens_a_position_even_without_a_threshold():
     assert plan.action(5, WALL * 1.01, 2020.0, cash) == cash
     long_ = B.EXPOSURES.index(1.0)
     assert plan.action(0, WALL, 2000.0, long_) == long_          # holding: no pointless trade either
+    short = B.EXPOSURES.index(-0.97)
+    assert plan.action(0, WALL, 2000.0, short) == cash          # but a short is closed: it costs every night
 
 
 def test_goals_per_round():
