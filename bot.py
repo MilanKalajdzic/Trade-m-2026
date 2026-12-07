@@ -750,14 +750,13 @@ def _field_competitors(client, cb, acc, ranking):
     except Exception as exc:
         print(f"  (could not estimate the field: {exc})")
         comps = []
-    if comps:
-        return comps, me
     from tradem.config import START_VALUE
     from tradem.tournament import switch_rate
     winners = engine.tie_winners(ranking, me)
-    out = []
-    for e in ranking:
-        if str(e.get("id")) == me:
+    known = {c.team_id for c in comps}
+    out = list(comps)
+    for e in ranking:                   # teams on the leaderboard without an estimate yet
+        if str(e.get("id")) == me or str(e.get("id")) in known:
             continue
         v = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
         idle = v == START_VALUE                 # never traded: stays exactly at $1M
@@ -845,9 +844,10 @@ def cmd_watch_bellman(args) -> None:
     interval = args.interval or 60
     round_name = args.round
     rnd = ROUNDS[round_name]
-    k = args.goal_rank or rnd["target_rank"]
+    k = args.goal_rank or rnd["goal_rank"]
     mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
-    print(f"Bellman controller: the position with the best chance of the top {k}, re-planned every "
+    print(f"Bellman controller: the position with the best chance of the top {k}"
+          f"{' (1st place)' if k == 1 else ''}, re-planned every "
           f"{args.replan:g} min. Round: {round_name} (then the next round by itself). "
           f"Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
     alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
@@ -874,7 +874,7 @@ def cmd_watch_bellman(args) -> None:
             name, quiet = engine.active_round(args.round, now)
             if name != round_name:
                 round_name, rnd, plan = name, ROUNDS[name], None
-                k = rnd["target_rank"] if name != args.round or not args.goal_rank else args.goal_rank
+                k = rnd["goal_rank"] if name != args.round or not args.goal_rank else args.goal_rank
                 print(f"  The {name} round is next: now playing for the top {k}.")
                 alerter.send(f"Moved on to the {name} round (top {k}).")
             round_over = now > rnd["end"] or quiet
@@ -1112,8 +1112,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "lockin: chase with ETH until the target, then cash. "
                         "optimizer: follow the Monte Carlo optimizer. Or TRADEM_STRATEGY")
     w.add_argument("--goal-rank", type=int, default=None,
-                   help="bellman: finish in the top this many (default: 20 elimination, 3 final)")
-    w.add_argument("--replan", type=float, default=60.0, help="bellman: minutes between re-plans (default 60)")
+                   help="bellman: finish in the top this many (default: 20 in the elimination to qualify, "
+                        "1 in the finals: only 1st place counts)")
+    w.add_argument("--replan", type=float, default=15.0,
+                   help="bellman: minutes between re-plans from the latest leaderboard (default 15; "
+                        "between re-plans it still acts every minute on our value and ETH's price)")
     w.add_argument("--sticky", type=float, default=0.001,
                    help="bellman: switch only for this much more chance (default 0.001 = 0.1 points, "
                         "as backtested; 0 acts on any gain)")

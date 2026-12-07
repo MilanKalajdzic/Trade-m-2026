@@ -200,3 +200,19 @@ def test_bellman_execution_opens_and_rolls_a_short(monkeypatch, tmp_path):
     bot._bellman_execute(p, bot._account(p), B.LiveStep("switch", 0.5, 0.0, "cash -> half long"), args, Quiet())
     acc = bot._account(p)
     assert acc.holdings.eth * p.prices["ETH"] / acc.value == pytest.approx(0.5, abs=0.02)
+
+
+def test_a_sure_top_k_never_opens_a_position_even_without_a_threshold():
+    """Fewer teams than K: every position is a sure top K. Ties must keep what we hold, not pick
+    the first position on the list (a short)."""
+    plan = B.solve(WALL, 2000.0, 24, 0.01, None, None, current=2, sticky=0.0)
+    cash = B.EXPOSURES.index(0.0)
+    assert plan.action(0, WALL, 2000.0, cash) == cash
+    assert plan.action(5, WALL * 1.01, 2020.0, cash) == cash
+    long_ = B.EXPOSURES.index(1.0)
+    assert plan.action(0, WALL, 2000.0, long_) == long_          # holding: no pointless trade either
+
+
+def test_goals_per_round():
+    from tradem.config import ROUNDS
+    assert ROUNDS["elimination"]["goal_rank"] == 20 and ROUNDS["final"]["goal_rank"] == 1

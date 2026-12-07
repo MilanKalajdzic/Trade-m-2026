@@ -229,6 +229,9 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
     policy = np.empty((hours, npos, nx, nm), np.int8)
     p_now = np.empty((npos, nx, nm), np.float32)
     cost_shift = np.array([[math.log1p(-switch_cost(a, b, fee, loan_fee)) for b in ex] for a in ex])
+    # Ties (e.g. every position is a sure top K) go to the position we hold, then to less risk:
+    # never to whichever position happens to come first in the list.
+    tie_break = np.array([-1e-6 * abs(e) for e in ex], np.float32)[:, None, None]
     moves = (np.arange(2 * k_max + 1) - k_max) * dm
     kernels: dict[float, np.ndarray] = {}
     acc = np.empty((nx, nm), np.float32)
@@ -268,11 +271,9 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
         newU = np.empty_like(U)
         for jp in range(npos):
             vals = np.stack([_shift(Wp[j], cost_shift[jp, j], dx, pad, nx) for j in range(npos)])
-            if sticky:
-                vals[jp] += np.float32(sticky)
-            best = np.argmax(vals, axis=0).astype(np.int8)
-            if sticky:
-                vals[jp] -= np.float32(sticky)
+            bonus = tie_break.copy()
+            bonus[jp] += np.float32(sticky + 1e-5)
+            best = np.argmax(vals + bonus, axis=0).astype(np.int8)
             policy[k, jp] = best
             newU[jp] = np.take_along_axis(vals, best[None].astype(np.intp), axis=0)[0]
             if k == 0 and jp == current:

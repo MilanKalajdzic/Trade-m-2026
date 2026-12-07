@@ -68,8 +68,11 @@ file: a restart picks up from the account as it is. What it does by itself:
 | **Bellman, goal top 3** | **57.9%** / 28.8% | **48.4%** / 27.7% | **45.6%** / 24.2% | **42.8%** / 19.3% | **48.7%** / 25.0% |
 | **Bellman, goal 1st** | 45.3% / **35.8%** | 39.3% / **32.6%** | 36.5% / **31.6%** | 35.8% / **26.3%** | 39.2% / **31.6%** |
 
-**Finals goal:** by default it plays for the top 3 (the prize places). `--goal-rank 1` plays for
-1st place only: a better chance of winning outright, a worse chance of the top 3.
+**Goals:** only 1st place counts for us. In the elimination it plays for the top 20, because
+qualifying is all that round decides (the finals restart at $1M), and playing for 1st there would
+only raise the risk of not qualifying. In the finals it plays for 1st place (31.6% on average in
+the backtest, against 21.3% for the old default). `--goal-rank` overrides the goal of the round
+it starts in.
 
 **Fallback:** `--strategy lockin` runs the old chase-and-lock (short ETH until +0.25% in the
 elimination, +4% in the finals, then cash).

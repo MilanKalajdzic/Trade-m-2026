@@ -69,12 +69,14 @@ ROUNDS = {
         "start": datetime(2026, 12, 7, 0, 0, tzinfo=CET),
         "end": datetime(2026, 12, 11, 23, 59, 59, tzinfo=CET),
         "target_rank": 20,   # top 20 go to the finals
+        "goal_rank": 20,     # qualifying is all that matters here (the finals restart at $1M)
         "lock_gain": 0.0025, # lock in just above $1M: best chance of the top 20 in the backtests
     },
     "final": {
         "start": datetime(2026, 12, 14, 0, 0, tzinfo=CET),
         "end": datetime(2026, 12, 18, 23, 59, 59, tzinfo=CET),
         "target_rank": 3,    # top 3 win
+        "goal_rank": 1,      # what the Bellman controller plays for: only 1st place counts
         "lock_gain": 0.04,   # aim higher: +4% gave the best chance of 1st place in the backtests
     },
 }
