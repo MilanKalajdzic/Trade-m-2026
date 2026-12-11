@@ -27,7 +27,8 @@ def test_lock_level_never_below_the_selling_cost():
     (999_000, -0.97, "short", 15, "chase", "roll_close"),        # 15 min to midnight
     (999_000, 0.0, "short", 15, "chase", "wait"),
     (999_000, 0.0, "short", 24 * 60 - 5, "chase", "wait"),       # 5 min after midnight
-    (999_000, 0.0, "short", 24 * 60 - 15, "chase", "enter"),     # 15 min after midnight: reopen
+    (999_000, 0.0, "short", 24 * 60 - 15, "chase", "wait"),      # 15 min after the charge starts (00:05 UTC)
+    (999_000, 0.0, "short", 24 * 60 - 25, "chase", "enter"),     # 25 min after (01:15 Polish time): reopen
     (1_003_000, -0.97, "short", 600, "chase", "lock"),
     (1_003_000, 0.0, "short", 600, "locked", "hold"),
     (1_003_000, -0.5, "short", 600, "locked", "lock"),
@@ -96,12 +97,18 @@ def test_a_practice_lock_is_forgotten_when_the_round_starts():
     assert not chase.refresh_state(s2, start + timedelta(hours=6), start) and s2.mode == "locked"
 
 
-def test_last_night_closes_at_2352_other_nights_at_2340():
+def test_last_night_closes_at_2352_other_nights_at_0030():
+    from tradem.shorts import minutes_to_midnight
     end = datetime(2026, 12, 11, 23, 59, 59, tzinfo=CET)
     last = datetime(2026, 12, 11, 23, 30, tzinfo=CET)
-    assert chase.roll_before(last, end, 30.0) == 8.0
-    assert chase.roll_before(last - timedelta(days=1), end, 30.0) == 20.0
-    assert chase.roll_before(end + timedelta(minutes=5), end, 24 * 60 - 5) == 20.0   # round over: no change
+    mins = minutes_to_midnight(last)                       # 80: the charge is at 00:50 Polish time
+    assert mins == pytest.approx(80)
+    roll = chase.roll_before(last, end, mins)
+    at_2352 = minutes_to_midnight(datetime(2026, 12, 11, 23, 52, tzinfo=CET))
+    at_2351 = minutes_to_midnight(datetime(2026, 12, 11, 23, 51, tzinfo=CET))
+    assert at_2352 <= roll < at_2351                        # the last night closes at 23:52
+    assert chase.roll_before(last - timedelta(days=1), end, mins) == 20.0          # other nights: 00:30
+    assert chase.roll_before(end + timedelta(minutes=5), end, 45.0) == 20.0        # round over: no change
     # 10 minutes to midnight (23:50, the valuation): an ordinary night has closed, the last night still holds.
     for roll, expected in ((20.0, "roll_close"), (8.0, "hold")):
         action, _ = chase.decide(st(), 999_000, -0.97, direction="short", lock_gain=0.0025,

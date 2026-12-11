@@ -11,13 +11,14 @@ Safety rules:
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from .config import COINS, FEE, MIN_COIN, MIN_TRADE_USD, floor_coin
+from .config import COINS, FEE, ORDER_FEE, MIN_COIN, MIN_TRADE_USD, floor_coin
 from .execution import fill_cost, fill_price, min_rate, send_with_rate_retry, split_amounts
 
 log = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ class Order:
 
 
 def plan_rebalance(holdings: Holdings, prices: dict[str, float], target_btc: float, target_eth: float, *,
-                   fee: float = FEE, band: float = 0.02, min_trade_usd: float = MIN_TRADE_USD,
+                   fee: float = ORDER_FEE, band: float = 0.02, min_trade_usd: float = MIN_TRADE_USD,
                    slippage: float = 0.005) -> list[Order]:
     """Orders that move holdings to the target weights. Sells come before buys.
 
@@ -126,9 +127,22 @@ def _counts_as_trade(row: dict, today: str) -> bool:
 
 
 def append_trade_log(path: str, mode: str, side: str, coin: str, amount: float, usd_notional: float,
-                     rate: float, status: str, detail: str = "") -> None:
-    """One row per order, loan or repayment, in logs/trades.csv."""
+                     rate: float, status: str, detail: str = "", extra: dict | None = None) -> None:
+    """One row per order, loan or repayment, in logs/trades.csv.
+
+    The same row with the whole platform answer (the CSV keeps 300 characters) and extra facts
+    (prices at order time) goes to trades_full.jsonl next to it: what checking fees, interest
+    and fills needs afterwards.
+    """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    try:
+        row = {"time": datetime.now(timezone.utc).isoformat(), "mode": mode, "side": side, "coin": coin,
+               "amount_from_source": amount, "usd_notional": usd_notional, "min_rate": rate, "status": status,
+               "detail": detail, **(extra or {})}
+        with open(os.path.splitext(path)[0] + "_full.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, default=str) + "\n")
+    except Exception as exc:      # the full log must never stop a trade
+        log.warning("could not write the full trade log: %s", exc)
     new = not os.path.exists(path)
     with open(path, "a", newline="") as fh:
         writer = csv.writer(fh)
@@ -164,8 +178,9 @@ class Executor:
         return self._count
 
     def _log(self, order: Order, mode: str, status: str, detail: str = "") -> None:
+        extra = {"guard": self.guard.last} if self.guard is not None and getattr(self.guard, "last", None) else None
         append_trade_log(self.log_path, mode, order.side, order.coin, order.amount_from_source,
-                         order.usd_notional, order.min_rate, status, detail)
+                         order.usd_notional, order.min_rate, status, detail, extra)
 
     def execute(self, orders: list[Order]) -> list[Any]:
         if os.path.exists(self.kill_switch):

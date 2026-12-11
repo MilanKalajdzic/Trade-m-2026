@@ -45,8 +45,10 @@ def test_switching_costs():
     assert switching_cost(v, Allocation("e", 0, 1), Allocation("b", 1, 0)) == pytest.approx(5000)
     # Short half the portfolio in ETH: 0.25% trading fee on 50% + 2% loan fee on 50%.
     assert switching_cost(v, CASH, Allocation("s", 0, -0.5)) == pytest.approx(1250 + 10000)
-    # A night costs the cheaper of 10% interest and rolling the loan (2% + two 0.25% trades = 2.5%).
-    assert switching_cost(v, CASH, Allocation("s", 0, -0.5), loan_nights=1) == pytest.approx(1250 + 10000 + 12500)
+    # A night costs the cheaper of the 1% interest (measured) and rolling the loan (2% + two 0.25% trades = 2.5%).
+    assert switching_cost(v, CASH, Allocation("s", 0, -0.5), loan_nights=1) == pytest.approx(1250 + 10000 + 5000)
+    assert switching_cost(v, CASH, Allocation("s", 0, -0.5), loan_nights=1,
+                          daily_interest=0.10) == pytest.approx(1250 + 10000 + 12500)
 
 
 def test_simulated_market_matches_inputs():

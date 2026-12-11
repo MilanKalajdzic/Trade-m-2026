@@ -87,9 +87,9 @@ def switching_cost(value: float, current: Allocation, target: Allocation, *, fee
                    daily_interest: float = LOAN_DAILY_INTEREST) -> float:
     """USD cost of moving from current to target weights.
 
-    A short held across midnight is assumed to be rolled: closed before 00:00 and opened
-    again after it (2% loan fee + two 0.25% trades = 2.5%), because that is cheaper than
-    the 10% interest. Each night costs whichever is cheaper.
+    A short held across the nightly loan charge (00:50-01:00 Polish time) either pays the
+    interest (1% of the loan, measured) or is rolled: closed before the charge and opened again
+    after it (loan fee + two trades). Each night costs whichever is cheaper.
     """
     turnover = abs(target.w_btc - current.w_btc) + abs(target.w_eth - current.w_eth)
     cost = fee * turnover * value
@@ -210,7 +210,7 @@ def evaluate(my_value: float, current: Allocation, candidates: Sequence[Allocati
         if alloc.lock_at:
             mine = _apply_lock_in(mine, start, alloc, stats, h, extra_var, rng)
         # Exact ties only happen with idle teams while we are idle too (all at $1,000,000).
-        # The platform orders ties by something like registration time, not in our favor.
+        # The live leaderboard orders ties alphabetically by team name; we count them against us.
         rank = 1 + (comp_final > mine[:, None]).sum(axis=1) + ((comp_final == mine[:, None]) & wins[None, :]).sum(axis=1)
         outcomes.append(Outcome(
             allocation=alloc,

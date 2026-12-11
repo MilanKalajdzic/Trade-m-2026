@@ -30,9 +30,11 @@ def test_loan_and_cover_amounts_respect_steps():
     assert got >= 0.02240
 
 
-def test_minutes_to_midnight_in_polish_time():
-    assert minutes_to_midnight(datetime(2026, 12, 9, 23, 40, tzinfo=CET)) == pytest.approx(20)
-    assert minutes_to_midnight(datetime(2026, 12, 9, 0, 0, tzinfo=CET)) == pytest.approx(24 * 60)
+def test_minutes_to_midnight_counts_to_the_nightly_loan_charge_in_utc():
+    # The platform's loan jobs run at 23:50 UTC (payments) and 00:00 UTC (interest): 00:50 Polish time.
+    assert minutes_to_midnight(datetime(2026, 12, 9, 23, 40, tzinfo=CET)) == pytest.approx(70)
+    assert minutes_to_midnight(datetime(2026, 12, 9, 0, 0, tzinfo=CET)) == pytest.approx(50)
+    assert minutes_to_midnight(datetime(2026, 12, 9, 0, 50, tzinfo=CET)) == pytest.approx(24 * 60)
 
 
 def test_plan_open_and_close():
@@ -221,3 +223,68 @@ def test_cover_buys_the_rest_when_the_quote_was_too_low(tmp_path, monkeypatch):
     buys = [c for c in client.calls if c[0] == "tx"]
     assert len(buys) == 2 and client.eth >= 50.0          # topped up, then repaid
     assert client.calls[-1] == ("repay", "L1")
+
+
+LIVE_LOAN = {   # shape of GET /accounts/{id}/loans on Dec 10 (ids shortened), after one night of interest
+    "id": "L1", "amount": "637.82589285", "paidAmount": "0.00001500000005", "closedAt": None, "currencyId": "eth",
+    "transactions": [
+        {"amountToDestWallet": "631.5108", "comment": "Loan disbursement - Loan ID: L1"},
+        {"amountToDestWallet": "1901.12", "comment": "Loan provision - Loan ID: L1"},
+        {"amountToDestWallet": "0.00001500000005", "comment": "Loan repayment - Loan ID: L1"},
+    ],
+}
+
+
+def test_loan_knows_what_the_platform_added():
+    loan = parse_loans({"loans": [LIVE_LOAN]})[0]
+    assert loan.disbursed == pytest.approx(631.5108)
+    assert loan.added == pytest.approx(6.31509285)                  # exactly 1% of the loan, minus nothing
+    assert loan.added / loan.disbursed == pytest.approx(0.01, abs=1e-6)
+    fresh = parse_loans({"loans": [{"id": "L2", "amount": "5", "paidAmount": "0", "currencyId": "eth"}]})[0]
+    assert fresh.disbursed is None and fresh.added == 0.0          # no transactions: nothing to compare
+
+
+def test_loan_growth_is_reported_once(tmp_path, monkeypatch):
+    import json
+    import bot
+    from types import SimpleNamespace
+    monkeypatch.setattr(bot, "LOG_DIR", str(tmp_path))
+    sent = []
+    alerter = SimpleNamespace(send=lambda msg, key=None, cooldown_s=0.0: sent.append(msg))
+    acc = SimpleNamespace(loans=parse_loans({"loans": [LIVE_LOAN]}))
+    seen = {}
+    bot._check_loan_growth(acc, alerter, seen)
+    bot._check_loan_growth(acc, alerter, seen)
+    assert len(sent) == 1 and "6.3151 ETH" in sent[0] and "1.00%" in sent[0]
+    rows = [json.loads(x) for x in (tmp_path / "loans.jsonl").read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["amount"] == pytest.approx(637.82589285)   # one row per change
+
+
+def test_a_failed_loan_read_keeps_the_last_known_debt(monkeypatch):
+    from tradem import engine
+    from tradem.client import TradeMError
+
+    class Client:
+        fail = False
+
+        def user(self):
+            return {"accounts": [{"id": "ACC", "wallets": [
+                {"id": "u", "currencyId": "USD", "balance": "1967444"},
+                {"id": "b", "currencyId": "BTC", "balance": "0"},
+                {"id": "e", "currencyId": "ETH", "balance": "0"}]}]}
+
+        def rate(self, coin):
+            return {"BTC": 47_000.0, "ETH": 1_450.0}[coin]
+
+        def loans(self, account_id):
+            if self.fail:
+                raise TradeMError("GET loans rejected", 502, "bad gateway")
+            return {"loans": [LIVE_LOAN]}
+
+    monkeypatch.delenv("TRADEM_ACCOUNT_ID", raising=False)
+    engine._LAST_LOANS.clear()
+    c = Client()
+    first = engine.load_account(c)
+    c.fail = True
+    second = engine.load_account(c)
+    assert second.holdings.debt_eth == pytest.approx(first.holdings.debt_eth) and first.holdings.debt_eth > 600

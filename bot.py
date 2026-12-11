@@ -42,20 +42,22 @@ from tradem.autopilot import Settings, decide, sleep_seconds
 from tradem.config import CET, MIN_TRADE_USD, ROUNDS
 from tradem.events import EVENTS, events_between
 from tradem.executor import Executor, Holdings, plan_rebalance
-from tradem.market import Coinbase, fetch_hourly
+from tradem.market import Coinbase, MarketReference, fetch_hourly
 from tradem.shorts import ShortDesk, minutes_to_midnight
 
 LOG_DIR = "logs"
+log = logging.getLogger("bot")
 
 
 _MARKET = None
 
 
 def _market_price(coin: str) -> float:
-    """Coinbase spot price (trades on the platform fill within about 0.1% of it)."""
+    """Coinbase spot price (trades on the platform fill within about 0.1% of it); Kraken if
+    Coinbase does not answer."""
     global _MARKET
     if _MARKET is None:
-        _MARKET = Coinbase(timeout=5)
+        _MARKET = MarketReference(Coinbase(timeout=5))
     return _MARKET.spot(coin)
 
 
@@ -93,7 +95,7 @@ def _print_advice(value: float, advice: engine.Advice, k: int, horizon: float, c
     if advice.events:
         print("Events before the end: " + "; ".join(f"{e.name} ({_cet(e.time)})" for e in advice.events))
     if any(not o.allocation.is_long_only for o in advice.outcomes):
-        print(f"Shorts: {advice.loan_nights} midnight(s) before the end, each priced as rolling the loan (2.5%)")
+        print(f"Shorts: {advice.loan_nights} nightly loan charge(s) before the end, each priced as the cheaper of 1% interest and a roll")
     print()
     print(f"{'position':<34} {'P(top ' + str(k) + ')':>10} {'P(1st)':>7} {'E[rank]':>8} {'E[value]':>13} {'bad case':>13} {'cost':>9}")
     for o in advice.outcomes:
@@ -166,7 +168,7 @@ def cmd_signal(args) -> None:
         print("\nScheduled events (Polish time):")
         for e in upcoming:
             print(f"   {_cet(e.time)}  {e.name}  (typical extra move: BTC {e.move_btc:.1%}, ETH {e.move_eth:.1%})")
-    print(f"\nNext loan interest charge (00:00 Polish time) in {minutes_to_midnight() / 60:.1f} hours.")
+    print(f"\nNext nightly loan charge (00:50-01:00 Polish time) in {minutes_to_midnight() / 60:.1f} hours.")
 
 
 def _hourly_data(days: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -186,7 +188,7 @@ def cmd_backtest(args) -> None:
 
     t, btc, eth = _hourly_data(args.days)
     final = args.round == "final"
-    field_size, k = (19, 3) if final else (59, 20)
+    field_size, k = (66, 3) if final else (59, 20)   # Dec 11: all 67 teams play the final
     print(f"Replaying 5-day rounds every {args.stride}h over {args.days} days: {field_size} simulated teams + us, "
           f"target top {k}. This takes a few minutes.")
 
@@ -216,7 +218,7 @@ def cmd_league(args) -> None:
     mixes = {"idle": bt.IDLE_FIELD_MIX, "default": bt.FIELD_MIX, "competitive": bt.COMPETITIVE_FIELD_MIX,
              "shorting": bt.SHORTING_FIELD_MIX}
     final = args.round == "final"
-    size, k = (20, 3) if final else (60, 20)
+    size, k = (67, 3) if final else (60, 20)   # Dec 11: the eliminations were cancelled, all 67 teams play the final
     gain = ROUNDS[args.round]["lock_gain"]
     policies = {
         "Cash": lambda: (lambda w, h, b: None),
@@ -307,7 +309,7 @@ def cmd_status(args) -> None:
         for coin, debt in (("BTC", h.debt_btc), ("ETH", h.debt_eth)):
             if debt > 0:
                 print(f"  SHORT: owe {debt:.8f} {coin} (about ${debt * acc.prices[coin]:,.2f}). "
-                      f"Interest at 00:00 in {minutes_to_midnight() / 60:.1f} h: cover before then.")
+                      f"Loan interest (1%) at 01:00 Polish time, nightly jobs from 00:50: {minutes_to_midnight() / 60:.1f} h, cover before then.")
     print(f"  Exposure: BTC {wb:+.1%}, ETH {we:+.1%}")
     print(f"  Value ${acc.value:,.2f}  ({acc.value / 1e6 - 1:+.2%} vs start)")
     ranking = client.ranking()
@@ -364,7 +366,34 @@ def _advise_once(client, cb, ctx, args):
     return acc, advice, k, horizon, rank, len(ranking)
 
 
-def _sleep_recording(seconds: float, recorder) -> None:
+STAMP_GAP_ALERT_MIN = 12.0   # valuations come every 10 minutes
+
+
+def _check_stamp_gap(recorder, alerter, now: datetime | None = None) -> None:
+    """Report once when no new valuation has come for STAMP_GAP_ALERT_MIN minutes (Dec 8 14:20-15:10
+    two stamps were missing and values stood still), and once when they are back."""
+    from tradem.history import stamp_gap_minutes
+    gap = stamp_gap_minutes(recorder, now)
+    stamp = getattr(recorder, "platform_stamp", None) or getattr(recorder, "last_stamp", None)
+    if gap is None:
+        return
+    if gap > STAMP_GAP_ALERT_MIN:
+        if getattr(recorder, "gap_reported", None) != stamp:
+            recorder.gap_reported = stamp
+            msg = (f"No new leaderboard valuation for {gap:.0f} min (last at {stamp}). Either the platform's "
+                   f"valuations are stuck or we cannot read them: rivals' values and the field are getting old.")
+            print(f"  !! {msg}")
+            if alerter is not None:
+                alerter.send(msg, key=f"stamp-gap:{stamp}")
+    elif getattr(recorder, "gap_reported", None):
+        recorder.gap_reported = None
+        msg = f"Leaderboard valuations are back (latest at {stamp})."
+        print(f"  {msg}")
+        if alerter is not None:
+            alerter.send(msg, key=f"stamp-back:{stamp}")
+
+
+def _sleep_recording(seconds: float, recorder, alerter=None) -> None:
     """Sleep, but save every new leaderboard valuation in the meantime (checked each minute)."""
     end = time.time() + seconds
     while True:
@@ -375,6 +404,10 @@ def _sleep_recording(seconds: float, recorder) -> None:
                 recorder.printed_stamp = rec["createdAt"]
         except Exception as exc:
             print(f"  (could not save the leaderboard: {exc})")
+        try:
+            _check_stamp_gap(recorder, alerter)
+        except Exception as exc:
+            log.warning("stamp gap check failed: %s", exc)
         left = end - time.time()
         if left <= 0:
             return
@@ -468,7 +501,8 @@ def cmd_valuationcheck(args) -> None:
         start = last + timedelta(seconds=30)
         print(f"Using valuations after our last trade ({_cet(last)} Polish time).")
     recs = load_history(DEFAULT_PATH, start, end)
-    imp = implied_prices(recs, me, usd, units)
+    from tradem.config import VALUATION_HAIRCUT, VALUATION_LAG_S
+    imp = implied_prices(recs, me, usd, units, lag_s=VALUATION_LAG_S, haircut=VALUATION_HAIRCUT)
     if len(imp) < 2:
         print(f"Only {len(imp)} recorded valuation(s) of our team since {_cet(start)}. Keep watch or record running.")
         return
@@ -507,9 +541,23 @@ def _guard(client, args, max_wait_s: float = 180.0):
     """Waits out platform price spikes before each trade (the platform ignores our price limit)."""
     if getattr(args, "no_guard", False):
         return None
+    from tradem import guards
     from tradem.execution import PriceGuard
-    cb = Coinbase(timeout=5)
-    return PriceGuard(client, cb.spot, max_dev=getattr(args, "max_dev", 0.003), max_wait_s=max_wait_s)
+    ref = MarketReference(Coinbase(timeout=5))
+    enforce = guards.guard_mode(getattr(args, "guards", None)) == guards.ENFORCE
+    return PriceGuard(client, ref.spot, max_dev=getattr(args, "max_dev", 0.003), max_wait_s=max_wait_s,
+                      block_without_reference=getattr(args, "block_without_price", False), on_blind=_blind_alert,
+                      block_frozen=enforce, venue_wait_s=float(getattr(args, "venue_wait", 0.0) or 0.0))
+
+
+_BLIND_ALERTER: Alerter | None = None
+
+
+def _blind_alert(msg: str) -> None:
+    global _BLIND_ALERTER
+    if _BLIND_ALERTER is None:
+        _BLIND_ALERTER = Alerter()
+    _BLIND_ALERTER.send("Price check: " + msg, key="blind-price", cooldown_s=600)
 
 
 def _executor(client, acc, args, alerter: Alerter | None = None) -> Executor:
@@ -527,7 +575,8 @@ def _desk(client, acc, args, max_wait_s: float = 180.0) -> ShortDesk:
     def coin_balance(coin: str) -> float:
         return _account(client).holdings.coin(coin)
     return ShortDesk(client, acc.account_id, acc.wallets, live=args.live, log_path=os.path.join(LOG_DIR, "trades.csv"),
-                     guard=_guard(client, args, max_wait_s), coin_balance=coin_balance)
+                     guard=_guard(client, args, max_wait_s), coin_balance=coin_balance,
+                     exact_buyback=bool(getattr(args, "exact_buyback", False)))
 
 
 def _confirm(args, what: str) -> bool:
@@ -557,7 +606,7 @@ def cmd_short(args) -> None:
     print(f"Short {args.coin} worth ${usd:,.2f} ({usd / acc.value:.0%} of the portfolio):")
     mins = minutes_to_midnight()
     if mins < 120:
-        print(f"  Warning: interest is charged in {mins:.0f} minutes. Cover before 00:00 or wait until after it.")
+        print(f"  Warning: interest is charged in {mins:.0f} minutes. Cover before 00:50 Polish time or wait until after 01:00.")
     if _confirm(args, "open this short"):
         _desk(client, acc, args).open(args.coin, usd, acc.prices[args.coin.upper()], acc.holdings.usd, slippage=args.slippage)
 
@@ -572,7 +621,7 @@ def cmd_cover(args) -> None:
 def _execute(client, acc, action, args, alerter: Alerter) -> None:
     mode = "" if args.live else "[dry run] "
     if action.kind in ("cover", "cover_then_rebalance"):
-        # Before midnight we buy back even into a price spike: 10% interest costs more.
+        # Before the nightly charge we buy back even into a price spike: 1% interest costs more.
         _desk(client, acc, args).close(acc.prices, {"BTC": acc.holdings.btc, "ETH": acc.holdings.eth},
                                        slippage=args.slippage, force=action.kind == "cover")
         alerter.send(f"{mode}Closed the short: {action.reason}")
@@ -703,7 +752,7 @@ def cmd_watch_lockin(args) -> None:
             print("  Pausing new positions for 5 minutes.")
             pause_until = time.time() + 300
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
-        _sleep_recording(interval, recorder)
+        _sleep_recording(interval, recorder, alerter)
 
 
 def _chase_execute(client, acc, action: str, direction: str, args, alerter, reason: str) -> bool:
@@ -740,18 +789,21 @@ def _chase_execute(client, acc, action: str, direction: str, args, alerter, reas
     return True
 
 
-def _field_competitors(client, cb, acc, ranking, since=None, loans: bool = True):
+def _field_competitors(client, cb, acc, ranking, since=None, loans: bool = True, loan_since=None,
+                       start_values: dict | None = None):
     """The other teams as the optimizer sees them (estimated weights, how often they trade).
     Falls back to leaderboard values with no exposure when there is not enough history yet.
-    since: the round's start (history from before the account reset is not used)."""
+    since: the round's start (history from before the account reset is not used).
+    loan_since / start_values: the accounts were not reset at `since` (engine.round_start): follow
+    loans from the earlier round, and a team is idle when it still shows its value from the start."""
     from tradem.tournament import Competitor
     me = engine.find_me(ranking, acc.account_id)
     if me is None and ranking:
         print("  !! Could not find our team on the leaderboard, so it counts as a competitor. "
               "Set TRADEM_TEAM_ID or TRADEM_TEAM_NAME in .env (python bot.py leaderboard shows the ids).")
     try:
-        comps = engine.to_competitors(engine.build_field(client, cb, since=since, loans=loans), me, acc.prices,
-                                      ranking)
+        comps = engine.to_competitors(engine.build_field(client, cb, since=since, loans=loans, loan_since=loan_since),
+                                      me, acc.prices, ranking)
     except Exception as exc:
         print(f"  (could not estimate the field: {exc})")
         comps = []
@@ -764,15 +816,108 @@ def _field_competitors(client, cb, acc, ranking, since=None, loans: bool = True)
         if str(e.get("id")) == me or str(e.get("id")) in known:
             continue
         v = float(e.get("latestBaseCurrencyBalance") or e.get("balance") or 0)
-        idle = v == START_VALUE                 # never traded: stays exactly at $1M
+        at_start = (start_values or {}).get(str(e.get("id")), START_VALUE)
+        idle = abs(v - at_start) < 0.5          # never traded: stays exactly where the round started
         w_eth = 0.0
-        if loans and v > 1.35 * START_VALUE:    # shown with an open loan (proceeds counted, debt not):
-            w_eth = -min(1.0, v / START_VALUE - 1.0)    # most likely a short of that size, worth about $1M
-            v = START_VALUE
+        base = at_start if start_values and at_start < 1.35 * START_VALUE else START_VALUE
+        if loans and v > 1.35 * base:           # shown with an open loan (proceeds counted, debt not):
+            w_eth = -min(1.0, v / base - 1.0)   # most likely a short of that size, worth about its start
+            v = base
         out.append(Competitor(str(e.get("id")), str(e.get("name")), v, 0.0, w_eth,
                               switch_rate_h=switch_rate(0, 0.0, idle), w_sd=0.0 if idle else 0.3,
                               wins_ties=str(e.get("id")) in winners))
     return out, me
+
+
+_ROUND_START: dict = {}       # round start time -> engine.RoundStart once known
+_LAST_BOARD: dict = {}        # our value on the leaderboard at the last re-plan
+
+
+def _check_value_gap(acc, alerter, state: dict, threshold: float = 0.01) -> float | None:
+    """Our value as the bot counts it vs the platform's (leaderboard minus our open loan, which the
+    leaderboard does not subtract). Two re-plans in a row off by more than `threshold` the same way
+    raise an alert: the bot may be steering by a wrong number (RITC: a log overstated a result by 33%).
+    The leaderboard is up to 10 minutes old, so a gap below 1% is ordinary market movement."""
+    board, t = _LAST_BOARD.get("value"), _LAST_BOARD.get("time")
+    if board is None or t is None or t == state.get("checked") or acc.value <= 0:
+        return None
+    state["checked"] = t
+    if t - state.get("traded", -1e18) < 1200:
+        state["sign"] = 0           # the leaderboard may still show our position from before the trade
+        return None
+    h = acc.holdings
+    platform = board - h.debt_eth * acc.prices["ETH"] - h.debt_btc * acc.prices["BTC"]
+    gap = platform / acc.value - 1.0
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        if time.time() - state.get("logged", 0.0) >= 3600:
+            state["logged"] = time.time()
+            with open(os.path.join(LOG_DIR, "value_gap.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"time": _now().isoformat(), "bot": acc.value, "leaderboard": board,
+                                     "platform_net": platform, "gap": gap}) + "\n")
+    except OSError:
+        pass
+    sign = 0 if abs(gap) <= threshold else (1 if gap > 0 else -1)
+    if sign and sign == state.get("sign"):
+        msg = (f"Value check: the platform has us at ${platform:,.0f} (leaderboard ${board:,.0f} minus our loan), "
+               f"the bot at ${acc.value:,.0f} ({gap:+.2%}) twice in a row. Check the account in the app.")
+        print(f"!! {msg}")
+        alerter.send(msg, key="value-gap", cooldown_s=6 * 3600)
+    state["sign"] = sign
+    return gap
+
+
+def _round_start_info(rnd: dict, alerter: "Alerter | None" = None):
+    """Whether the accounts were reset when this round started (engine.round_start on our recorded
+    leaderboard). Said once per round, so we know the field is read the right way.
+    TRADEM_ROUND_RESET=yes|no in .env overrides the detection (e.g. after the organisers say)."""
+    from tradem import history
+    key = rnd["start"].isoformat()
+    known = _ROUND_START.get(key)
+    if known is not None and known.reset is not None:
+        return known
+    if _now() < rnd["start"]:
+        return None
+    info = engine.round_start(history.DEFAULT_PATH, rnd["start"])
+    forced = os.environ.get("TRADEM_ROUND_RESET", "").strip().lower()
+    if forced in ("yes", "no"):
+        info.reset = forced == "yes"
+        if info.reset:
+            info.values = {}
+    _ROUND_START[key] = info
+    if info.reset is None:
+        late = _now() > rnd["start"] + timedelta(minutes=45)
+        if late and not _ROUND_START.get(key + ":told"):
+            _ROUND_START[key + ":told"] = True
+            msg = (f"Round start: the bot cannot tell whether the accounts were reset (recorded history before "
+                   f"and after the start: {len(info.values)} teams, {info.span_min:.0f} min of the round; "
+                   f"{info.share_reset:.0%} of the teams away from $1M were seen at exactly $1M). It reads the "
+                   f"field as reset to $1M. If they were not, set TRADEM_ROUND_RESET=no in .env and restart.")
+            print(f"  !! {msg}")
+            try:
+                (alerter or Alerter()).send(msg, key=f"round-start:{key}")
+            except Exception:
+                pass
+        return info
+    how = "set by TRADEM_ROUND_RESET" if forced in ("yes", "no") else \
+        f"{info.share_reset:.0%} of the teams away from $1M before the start were seen at exactly $1M"
+    if info.reset:
+        msg = f"Round start: the accounts were reset to $1M ({how})."
+    else:
+        msg = (f"Round start: the accounts were NOT reset ({how}). Loans from the previous round are followed "
+               f"from its start, and a team counts as idle while it shows its value from before the start. "
+               f"If this is wrong, set TRADEM_ROUND_RESET=yes in .env and restart.")
+    print(f"  {msg}")
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "round_start.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"round_start": key, "reset": info.reset, "share_reset": info.share_reset,
+                                 "span_min": info.span_min, "forced": forced or None,
+                                 "teams": len(info.values)}) + "\n")
+        (alerter or Alerter()).send(msg, key=f"round-start:{key}")
+    except Exception as exc:
+        print(f"  (could not record the round start: {exc})")
+    return info
 
 
 def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, rnd: dict, now: datetime, args,
@@ -782,7 +927,16 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     from tradem import bellman
     from tradem.events import extra_variance
     ranking = client.ranking()
-    comps, me = _field_competitors(client, cb, acc, ranking, since=rnd["start"], loans=args.loan_correction == "on")
+    try:
+        start_info = _round_start_info(rnd)
+    except Exception as exc:              # never let this stop a re-plan
+        print(f"  (could not tell whether the accounts were reset: {exc})")
+        start_info = None
+    carried = start_info is not None and start_info.reset is False
+    first_round = min(r["start"] for r in ROUNDS.values())
+    comps, me = _field_competitors(client, cb, acc, ranking, since=rnd["start"], loans=args.loan_correction == "on",
+                                   loan_since=first_round if carried else None,
+                                   start_values=start_info.values if carried else None)
     ctx = _context(cb)
     hours = max(1, _math.ceil((rnd["end"] - now).total_seconds() / 3600.0))
     stats, sigma, vol_src = ctx.stats, ctx.stats.vol_eth_h, "EWMA"
@@ -804,17 +958,55 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     current = bellman.position_index(eth_exposure, held=held)
     t0 = time.time()
     plan = bellman.solve(value, acc.prices["ETH"], hours, sig, m, cut, current=current, roll_after=rolls,
-                         sticky=args.sticky)
+                         sticky=args.sticky, wall=value)   # grid on our value: $1,000,108 is not a tie at $1M
     chances = plan.chances(value, acc.prices["ETH"])
     best = int(np.argmax(chances))
     menu = " | ".join(f"{bellman.position_name(e)} {c:.1%}" for e, c in zip(plan.exposures, chances))
     rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
+    mine = next((e for e in ranking if str(e.get("id")) == me), None)
+    if mine is not None:                 # for the value check (_check_value_gap)
+        try:
+            _LAST_BOARD.update(value=float(mine.get("latestBaseCurrencyBalance")), time=time.time())
+        except (TypeError, ValueError):
+            pass
     print(f"  Plan for the top {k}: {hours}h left, {len(comps)} other teams "
           f"({'loans subtracted' if args.loan_correction == 'on' else 'values as shown, loans not subtracted'}), ETH vol "
           f"{stats.vol_eth_h * _math.sqrt(24):.1%}/day ({vol_src}), solved in {time.time() - t0:.1f}s"
           + (f", we are #{rank}" if rank else ""))
     print(f"  Chance of the top {k} if we switch now: {menu}  -> best: {bellman.position_name(plan.exposures[best])}")
     return plan, float(chances[best]), rank, len(ranking)
+
+
+def _log_loan(loan) -> None:
+    """Loan state to logs/loans.jsonl, to check interest and payments against the platform later."""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        row = {"time": _now().isoformat(), "loan": loan.id, "coin": loan.coin, "amount": loan.amount,
+               "paid": loan.paid, "disbursed": loan.disbursed, "added": loan.added,
+               "updatedAt": loan.raw.get("updatedAt"), "createdAt": loan.raw.get("createdAt")}
+        with open(os.path.join(LOG_DIR, "loans.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except Exception as exc:
+        log.warning("could not write the loan log: %s", exc)
+
+
+def _check_loan_growth(acc, alerter, seen: dict) -> None:
+    """Tell us (once per change) when the platform adds coins to an open loan. The web app says
+    0.05% a day, its admin panel 10%, and we measured 1% a night at 00:00 UTC: any surprise shows here."""
+    for loan in getattr(acc, "loans", None) or []:
+        state = (round(loan.amount, 8), round(loan.paid, 8))
+        if seen.get(("state", loan.id)) != state:      # opened, interest added, or paid: keep a record
+            seen[("state", loan.id)] = state
+            _log_loan(loan)
+        added = loan.added
+        if added <= 0 or added <= seen.get(loan.id, 0.0) + 1e-6:
+            continue
+        seen[loan.id] = added
+        base = loan.disbursed or loan.amount
+        msg = (f"Loan watch: the platform added {added:.4f} {loan.coin} to our loan "
+               f"({added / base:.2%} of the {base:.4f} borrowed); we now owe {loan.remaining:.4f} {loan.coin}.")
+        print(f"  {msg}")
+        alerter.send(msg, key=f"loan-growth:{loan.id}:{added:.4f}")
 
 
 def _bellman_execute(client, acc, step, args, alerter) -> None:
@@ -858,6 +1050,62 @@ def _status_message(value: float, eth_exposure: float, position: str, chance: fl
             f"chance of {goal} {odds}, {board}, {left}.")
 
 
+class _LoopGuards:
+    """Repeated errors and the trade breaker for the watch loop (tradem.guards). Observation mode
+    only reports; enforce holds back NEW risk for a while (reducing risk is always allowed)."""
+
+    def __init__(self, args, alerter):
+        from tradem import guards as G
+        self.G, self.alerter = G, alerter
+        self.mode = G.guard_mode(getattr(args, "guards", None))
+        self.errors, self.breaker = G.ErrorTracker(), G.TradeBreaker()
+        self.error_until, self.told = 0.0, None
+        if self.enforce:                     # too many restarts in the last hour (_start_guards)
+            self.error_until = float(getattr(args, "restart_hold_until", 0.0) or 0.0)
+
+    def cycle_ok(self) -> None:
+        self.errors.ok()
+
+    @property
+    def enforce(self) -> bool:
+        return self.mode == self.G.ENFORCE
+
+    def _report(self, guard: str, why: str, pause_s: float) -> None:
+        msg = f"{why}: " + (f"no new risk for {pause_s / 3600:.0f}h (reducing risk is still allowed)" if self.enforce
+                            else f"observation only, nothing blocked (enforce would hold back new risk for "
+                                 f"{pause_s / 3600:.0f}h)")
+        print(f"!! Guard: {msg}")
+        self.G.record(LOG_DIR, guard, "hold new risk" if self.enforce else "would hold new risk", msg, self.mode)
+        self.alerter.send(f"Guard: {msg}", key=f"guard:{guard}:{why[:40]}", cooldown_s=3600)
+
+    def on_error(self, exc: BaseException, now: float) -> None:
+        key, n = self.errors.add(exc, now)
+        if self.errors.tripped(n) and now >= self.error_until:
+            self.error_until = now + 7200.0
+            self._report("repeated-error", f"the same error {n} times in 30 min ({key})", 7200.0)
+
+    def after_trade(self, before: float, after: float, notional: float, switched: bool, now: float) -> None:
+        for why in ((self.breaker.switch(now) if switched else None),
+                    self.breaker.trade(before, after, notional, now)):
+            if why:
+                self._report("trade-breaker", why, self.breaker.pause_s)
+
+    def blocks_new_risk(self, now: float) -> bool:
+        until = max(self.breaker.until, self.error_until)
+        if not self.enforce or now >= until:
+            return False
+        if self.told != round(until):
+            self.told = round(until)
+            why = self.breaker.reason if until == self.breaker.until else "repeated errors or restarts"
+            print(f"  Guard: no new risk until {datetime.fromtimestamp(until):%H:%M} ({why})")
+        return True
+
+
+def _adds_risk(step) -> bool:
+    """A bigger position or a flip (long -> short takes a new loan); reducing or closing does not."""
+    return step.target * step.current < 0 or abs(step.target) > abs(step.current)
+
+
 def cmd_watch_bellman(args) -> None:
     """Bellman controller: re-solve the plan every hour from the live field, act on it every minute."""
     from tradem import bellman, chase
@@ -885,6 +1133,9 @@ def cmd_watch_bellman(args) -> None:
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
     last_cycle = time.time()
     held = None             # the position the bot last moved to (a short drifts as ETH moves)
+    loan_alerts: dict = {}  # loan id -> coins added by the platform that we already reported
+    guards = _LoopGuards(args, alerter)
+    gap_state: dict = {}    # value check: the last leaderboard time and the sign of the last gap
     while True:
         stalled = time.time() - last_cycle - interval
         last_cycle = time.time()
@@ -895,7 +1146,9 @@ def cmd_watch_bellman(args) -> None:
             alerter.send(msg, key="stall", cooldown_s=1800)
         try:
             acc = _account(client)
+            _check_loan_growth(acc, alerter, loan_alerts)
             value = _rule_value(acc, cb, args.max_dev)
+            guards.cycle_ok()                    # the account was read: the next error is a new attempt
             eth_exposure = (acc.holdings.net("ETH") * acc.prices["ETH"] + acc.holdings.net("BTC") * acc.prices["BTC"]) \
                 / acc.value if acc.value > 0 else 0.0
             now = _now()
@@ -910,6 +1163,7 @@ def cmd_watch_bellman(args) -> None:
                 plan, p_best, rank, n_teams = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args,
                                                              held=held)
                 plan_t0 = time.time()
+                _check_value_gap(acc, alerter, gap_state)
                 rank_txt = f"  rank {rank}/{n_teams}" if rank else ""
             mins = minutes_to_midnight()
             step = bellman.decide_live(plan, (time.time() - plan_t0) / 3600.0, value, acc.prices["ETH"], eth_exposure,
@@ -949,13 +1203,23 @@ def cmd_watch_bellman(args) -> None:
                     if key != getattr(cmd_watch_bellman, "_last_alert", None):
                         alerter.send(f"Plan says: {step.reason} (auto-trading is off).")
                         cmd_watch_bellman._last_alert = key
-                elif step.action == "switch" and time.time() < pause_until and abs(step.target) > abs(step.current):
+                elif step.action == "switch" and time.time() < pause_until and _adds_risk(step):
                     pass                         # after an error: no new risk for 5 minutes (reducing it is fine)
+                elif step.action == "switch" and _adds_risk(step) and guards.blocks_new_risk(time.time()):
+                    pass                         # a guard tripped (enforce mode): no new risk for a while
                 else:
                     _bellman_execute(client, acc, step, args, alerter)
+                    gap_state["traded"] = time.time()
                     held = step.target
                     if step.action == "switch":  # a midnight roll is not a change of mind
                         last_switch = (time.time(), step.current, step.target, acc.prices["ETH"])
+                    if args.live:
+                        try:
+                            after = _rule_value(_account(client), cb, args.max_dev)
+                            guards.after_trade(value, after, abs(step.target - step.current) * value,
+                                               step.action == "switch", time.time())
+                        except Exception as exc2:
+                            print(f"  (could not check the trade's result: {exc2})")
         except KeyboardInterrupt:
             raise
         except Exception as exc:
@@ -963,14 +1227,56 @@ def cmd_watch_bellman(args) -> None:
             print("  Pausing new positions for 5 minutes.")
             pause_until = time.time() + 300
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
-        _sleep_recording(interval, recorder)
+            guards.on_error(exc, time.time())
+        _sleep_recording(interval, recorder, alerter)
+
+
+def _start_guards(args):
+    """Restart limit and one live copy per account, for live trading only. Observation mode (default)
+    only reports; --guards enforce holds back new risk after too many restarts and refuses to start a
+    second copy. Returns the lock to release on exit (or None)."""
+    from tradem import guards
+    mode = guards.guard_mode(getattr(args, "guards", None))
+    if not (args.auto and args.live):
+        return None
+    hold, msg = guards.restart_gate(LOG_DIR, mode)
+    args.restart_hold_until = time.time() + hold if hold > 0 else 0.0
+    if msg:
+        try:
+            Alerter().send(f"Guard: {msg}", key="guard:restart", cooldown_s=3600)
+        except Exception:
+            pass
+    lock = guards.SingleInstance(os.path.join(LOG_DIR, "bot.lock"))
+    if lock.acquire():
+        return lock
+    msg = ("another live copy of the bot is already running from this folder: two copies would both trade "
+           "the team account")
+    guards.record(LOG_DIR, "single-instance", "refuse" if mode == guards.ENFORCE else "would refuse", msg, mode)
+    print(f"!! {msg}" + (" - not starting." if mode == guards.ENFORCE else " (observation: starting anyway)"))
+    try:
+        Alerter().send(f"Guard: {msg}" + (" - this copy did not start." if mode == guards.ENFORCE
+                                           else " (observation mode: it started anyway)."))
+    except Exception:
+        pass
+    if mode == guards.ENFORCE:
+        raise SystemExit(2)
+    return None
 
 
 def cmd_watch(args) -> None:
-    if args.strategy == "lockin":
-        return cmd_watch_lockin(args)
-    if args.strategy == "bellman":
-        return cmd_watch_bellman(args)
+    lock = _start_guards(args)
+    try:
+        if args.strategy == "lockin":
+            return cmd_watch_lockin(args)
+        if args.strategy == "bellman":
+            return cmd_watch_bellman(args)
+        return _cmd_watch_optimizer(args)
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _cmd_watch_optimizer(args) -> None:
     from tradem.history import RankingRecorder
 
     client = engine.make_client()
@@ -1028,7 +1334,8 @@ def cmd_watch(args) -> None:
         except Exception as exc:
             print(f"!! {type(exc).__name__}: {exc}")
             alerter.send(f"Error: {type(exc).__name__}: {exc}", key=f"error:{type(exc).__name__}", cooldown_s=1800)
-        _sleep_recording(sleep_seconds(args.interval or 600, has_loan, minutes_to_midnight(), args.guard), recorder)
+        _sleep_recording(sleep_seconds(args.interval or 600, has_loan, minutes_to_midnight(), args.guard), recorder,
+                         alerter)
 
 
 # ------------------------------------------------------------------------ main
@@ -1066,7 +1373,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--max-dev", type=float, default=0.003,
                         help="only trade when the platform price is within this of Coinbase (default 0.003)")
         sp.add_argument("--no-guard", action="store_true", help="do not wait out platform price spikes")
+        sp.add_argument("--block-without-price", action="store_true",
+                        help="hold an order when neither Coinbase nor Kraken gives a market price "
+                             "(default: send it and report, observation mode)")
         sp.add_argument("--chunk", type=float, default=100_000.0, help="split orders above this USD size (default 100000)")
+        sp.add_argument("--venue-wait", type=float, default=0.0,
+                        help="seconds a trade may wait for a cheaper print: the platform's price is the last trade "
+                             "on any of 4 exchanges, one of them about 0.09%% dearer (default 0 = off; not yet "
+                             "tried live, e.g. 15)")
+        sp.add_argument("--exact-buyback", action="store_true",
+                        help="cover a short by buying exactly the coins owed (amountToDestinationWallet), falling "
+                             "back to the usual buy if the platform refuses it. Test with a small short first")
 
     d = add("demo", help="field + advice on a fake leaderboard (no login)")
     advice_args(d)
@@ -1172,6 +1489,10 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--roll-test", type=float, nargs="?", const=22.0, default=None,
                    help="test the midnight roll now: act as if midnight is this many minutes away (default 22)")
     w.add_argument("--interval", type=int, default=None, help="seconds between runs (lockin 60, optimizer 600)")
+    w.add_argument("--guards", choices=["observe", "enforce"], default=os.environ.get("TRADEM_GUARDS", "observe"),
+                   help="safety guards (restart limit, second copy, repeated errors, bad trades, flip-flopping, "
+                        "frozen quote): observe (default) only logs to logs/guards.jsonl and alerts; enforce "
+                        "acts on them. Or TRADEM_GUARDS")
     w.add_argument("--auto", action="store_true", help="trade (with --live for real)")
     w.add_argument("--auto-cover", action="store_true", help="close shorts before midnight even without --auto")
     w.add_argument("--guard", type=float, default=20.0, help="minutes before midnight to close shorts (default 20)")

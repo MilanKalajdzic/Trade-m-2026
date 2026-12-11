@@ -61,6 +61,53 @@ class Coinbase:
         return times, prices
 
 
+KRAKEN = "https://api.kraken.com/0/public/Ticker"
+KRAKEN_PAIRS = {"BTC": "XXBTZUSD", "ETH": "XETHZUSD"}
+
+
+class MarketReference:
+    """Market price for the price checks: Coinbase, or Kraken when Coinbase does not answer.
+
+    The platform's own limit (exchangeRate) does not protect us (a buy filled 1.1% worse than
+    it), so without a market price an order would go out unchecked. Kraken trades within about
+    0.1% of Coinbase, well inside the guard's 0.3% band. last_source says which one answered.
+    """
+
+    def __init__(self, primary: Any = None, session: Any = None, timeout: float = 5.0):
+        self.primary = primary if primary is not None else Coinbase(timeout=timeout)
+        self.session = session if session is not None else requests.Session()
+        headers = getattr(self.session, "headers", None)
+        if headers is not None:
+            headers.setdefault("User-Agent", "monte-carlo-casino-bot/0.1")
+        self.timeout = timeout
+        self.last_source: str | None = None
+
+    def kraken(self, coin: str) -> float:
+        resp = self.session.get(KRAKEN, params={"pair": KRAKEN_PAIRS[coin]}, timeout=self.timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(f"Kraken: {data['error']}")
+        row = next(iter(data["result"].values()))
+        return float(row["c"][0])          # last trade price
+
+    def spot(self, coin: str) -> float:
+        try:
+            price = float(self.primary.spot(coin))
+            if price > 0:
+                self.last_source = "coinbase"
+                return price
+        except Exception:
+            pass
+        price = self.kraken(coin)          # raises when Kraken fails too: the caller sees no price
+        if not price > 0:
+            raise RuntimeError(f"Kraken: bad {coin} price {price}")
+        self.last_source = "kraken"
+        return price
+
+    __call__ = spot
+
+
 def price_asof(times: np.ndarray, prices: np.ndarray, query: np.ndarray, max_gap: float) -> np.ndarray:
     """Last known price at each query time, or nan when the last one is older than max_gap seconds."""
     query = np.asarray(query, dtype=float)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dc_field
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -43,6 +43,7 @@ class Account:
     holdings: Holdings
     prices: dict[str, float]                 # market prices when available (what trades fill near)
     platform_prices: dict[str, float] | None = None   # the platform's own quote (can be stale)
+    loans: list = dc_field(default_factory=list)       # active loans (shorts.Loan)
 
     @property
     def value(self) -> float:
@@ -115,16 +116,25 @@ def load_account(client: TradeMClient, account_id: str | None = None, market=Non
             if m > 0:
                 prices[c] = m
     debt = {"BTC": 0.0, "ETH": 0.0}
+    active = []
     if account_id:
         try:
-            for loan in parse_loans(client.loans(account_id)):
-                if loan.active and loan.coin in debt:
-                    debt[loan.coin] += loan.remaining
+            active = [x for x in parse_loans(client.loans(account_id)) if x.active and x.coin in debt]
+            _LAST_LOANS[account_id] = active
         except Exception as exc:
-            log.warning("could not read loans, assuming none: %s", exc)
+            if account_id in _LAST_LOANS:   # a glitch must not make an open short look like free cash
+                active = _LAST_LOANS[account_id]
+                log.warning("could not read loans, using the last answer (%d open): %s", len(active), exc)
+            else:
+                log.warning("could not read loans, assuming none: %s", exc)
+        for loan in active:
+            debt[loan.coin] += loan.remaining
     holdings = Holdings(wallets["USD"]["balance"], wallets["BTC"]["balance"], wallets["ETH"]["balance"],
                         debt["BTC"], debt["ETH"])
-    return Account(account_id, wallets, holdings, prices, platform)
+    return Account(account_id, wallets, holdings, prices, platform, active)
+
+
+_LAST_LOANS: dict[str, list] = {}       # last successful loan read per account
 
 
 def find_me(ranking: list[dict], account_id: str | None) -> str | None:
@@ -149,50 +159,135 @@ class Field:
     snapshot_prices: dict[str, float]   # Coinbase prices at the latest leaderboard snapshot
 
 
+@dataclass
+class RoundStart:
+    """Whether the accounts were reset when a round started."""
+    reset: bool | None              # None: cannot tell yet
+    values: dict                    # team id -> its value just before the round (its start value if not reset)
+    share_reset: float = float("nan")   # of the teams away from $1M before the start, the share seen at exactly $1M
+    span_min: float = 0.0           # minutes of the round recorded so far
+
+
+def round_start(history_path: str | None, start: datetime, window_min: float = 40.0,
+                start_value: float | None = None, settle_min: float = 25.0, before_min: float = 60.0) -> RoundStart:
+    """Were the accounts reset to $1M when the round started? The rules say the finals restart at
+    $1M, but the eliminations were cancelled (Dec 11): if the balances carried over, the finals
+    start from them, with the loans taken in the eliminations still open.
+
+    Idle teams sit at $1M either way, so only the teams that stood away from $1M just before the
+    start tell: after a reset most of them show exactly $1M at some valuation (until they trade).
+    The first copies of a valuation are partial (about a quarter of the teams re-valued), so
+    "not reset" is only decided once settle_min of the round are recorded; until then None."""
+    from .config import START_VALUE
+    from .exposure import parse_iso
+    start_value = START_VALUE if start_value is None else start_value
+    if not history_path:
+        return RoundStart(None, {})
+
+    def latest(recs):
+        out = {}
+        for r in sorted(recs, key=lambda r: parse_iso(r["createdAt"])):   # stable: copies keep their order
+            for e in r.get("snapshot") or []:
+                try:
+                    out[str(e.get("id"))] = float(e.get("latestBaseCurrencyBalance"))
+                except (TypeError, ValueError):
+                    continue
+        return out
+    before = latest(load_history(history_path, start - timedelta(minutes=before_min), start - timedelta(seconds=1)))
+    after = load_history(history_path, start, start + timedelta(minutes=window_min))
+    movers = {k for k, v in before.items() if abs(v - start_value) >= 1.0}
+    if not movers or not after:
+        return RoundStart(None, before)
+    span = (max(parse_iso(r["createdAt"]) for r in after) - start.timestamp()) / 60.0
+    at_start = set()
+    for r in after:
+        for e in r.get("snapshot") or []:
+            k = str(e.get("id"))
+            try:
+                if k in movers and abs(float(e.get("latestBaseCurrencyBalance")) - start_value) < 1.0:
+                    at_start.add(k)
+            except (TypeError, ValueError):
+                continue
+    share = len(at_start) / len(movers)
+    if share >= 0.5:
+        return RoundStart(True, {k: start_value for k in before}, share, span)
+    if share <= 0.1 and span >= settle_min:
+        return RoundStart(False, before, share, span)
+    return RoundStart(None, before, share, span)
+
+
 def build_field(client: TradeMClient, cb: Coinbase, hours: float = 6.0, now: datetime | None = None,
                 history_path: str | None = DEFAULT_HISTORY, since: datetime | None = None,
-                loans: bool = True) -> Field:
+                loans: bool = True, loan_since: datetime | None = None) -> Field:
     """Exposures of every team. Uses our recorded full leaderboard (logs/ranking_history.jsonl)
     plus the platform's own history, which only covers the top 5 teams.
 
     loans: subtract other teams' open loans (detected from the leaderboard), like the final ranking.
     since: the current round's start. The window never reaches back before it: the accounts are
     reset then, and a practice value jumping to exactly $1M would look like a team trading.
+    loan_since: follow loans from this earlier time (the accounts were NOT reset at `since`, so loans
+    taken in the previous round are still open).
     """
     end = now or datetime.now(timezone.utc)
     start = end - timedelta(hours=hours)
     if since is not None and since <= end:
         start = max(start, since)
-    timeline = load_history(history_path, start, end) if history_path else []
+    # Open loans are detected over the whole round (our recorded history from `since`), not only
+    # the exposure window: a short opened before the window would otherwise stay in the field as
+    # a rival worth about $2M (Dec 10-11: about 10 such teams, the top-20 cutoff seen $15k too high).
+    loan_start = since if (loans and since is not None and since < start) else start
+    if loans and loan_since is not None and loan_since < loan_start:
+        loan_start = loan_since
+    timeline = load_history(history_path, loan_start, end) if history_path else []
     timeline += client.ranking_timeline(start, end)
     panel = parse_timeline(timeline)
     if len(panel.times) < 2:
         return Field(panel, [], {})
-    t0 = datetime.fromtimestamp(panel.times[0] - 600, tz=timezone.utc)
-    t1 = datetime.fromtimestamp(panel.times[-1] + 60, tz=timezone.utc)
-    at = {}
-    for coin in COINS:
-        times, closes = cb.closes(coin, t0, t1, granularity=60)
-        at[coin] = price_asof(times, closes, panel.times, max_gap=600)
+    from .config import VALUATION_LAG_S              # valuations use the price about a minute after the stamp
+    at = {coin: _prices_at(cb, coin, panel.times + VALUATION_LAG_S, start) for coin in COINS}
     if loans:                                      # the leaderboard does not subtract open loans
-        panel = correct_loans(panel, at["ETH"])
+        from .config import START_VALUE
+        panel = correct_loans(panel, at["ETH"], start_value=START_VALUE if since is not None else None)
+    keep = panel.times >= start.timestamp() - 1.0  # exposures from the window only, as before
+    if keep.sum() >= 2 and not keep.all():
+        panel = Panel(panel.times[keep], panel.team_ids, panel.names, panel.values[keep])
+        at = {c: at[c][keep] for c in COINS}
     exposures = estimate_exposures(panel, at["BTC"], at["ETH"])
     return Field(panel, exposures, {c: float(at[c][-1]) for c in COINS})
 
 
-def midnights_between(start: datetime, hours: float, tz=CET) -> int:
-    """How many 00:00 (Polish time) fall after start and up to start + hours.
+def _prices_at(cb: Coinbase, coin: str, times: np.ndarray, fine_from: datetime) -> np.ndarray:
+    """Coinbase price at each snapshot time: 1-minute candles from fine_from on (the exposure
+    window), 5-minute candles before it (only used to value open loans, so 5 requests cover a round)."""
+    times = np.asarray(times, dtype=float)
+    out = np.full(times.shape, np.nan)
+    first = datetime.fromtimestamp(times[0] - 600, tz=timezone.utc)
+    last = datetime.fromtimestamp(times[-1] + 60, tz=timezone.utc)
+    fine_start = max(first, fine_from - timedelta(minutes=10))
+    old = times < fine_start.timestamp()
+    if old.any():
+        ts, cl = cb.closes(coin, first, fine_start + timedelta(minutes=10), granularity=300)
+        out[old] = price_asof(ts, cl, times[old], max_gap=900)
+    ts, cl = cb.closes(coin, fine_start, last, granularity=60)
+    out[~old] = price_asof(ts, cl, times[~old], max_gap=600)
+    return out
+
+
+def midnights_between(start: datetime, hours: float) -> int:
+    """How many nightly loan charges (shorts.next_loan_charge: 23:50 UTC, 00:50 Polish time) fall
+    after start and up to start + hours.
 
     A loan pays a day of interest at each one, so this is how many nights a short held
     to the end of the round would pay for.
     """
+    from .shorts import next_loan_charge
+
     end = start + timedelta(hours=max(hours, 0.0))
-    local = start.astimezone(tz)
-    midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    charge = next_loan_charge(start)
     count = 0
-    while midnight <= end:
+    while charge <= end:
         count += 1
-        midnight += timedelta(days=1)
+        charge += timedelta(days=1)
     return count
 
 

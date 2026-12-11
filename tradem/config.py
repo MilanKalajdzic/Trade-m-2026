@@ -29,9 +29,14 @@ BASE_URL = "https://platform.tradem.online"
 # and in the platform's own web app, so it is not a secret.
 FIREBASE_API_KEY = "AIzaSyBOEvN4OzAePlFp1fSRKWJlioA9r2WPZHw"
 
-# The web app shows 0.25% per trade; live tests (Dec 5) measured about 0.1% for normal fills.
-# 0.2% leaves a margin for rare spike fills. Override with TRADEM_FEE in .env.
-FEE = float(os.environ.get("TRADEM_FEE", "0.002"))
+# Cost of one trade (one direction). The web app's order form shows "Fee 0.10%"; 25 fills in the
+# eliminations (7.8M USD) cost 0.095% against Coinbase on average, the same for 84k and 970k orders
+# (the platform's spread is exactly 0.1% each way). 0.2% was the cost of a round trip, so it made
+# every switch look twice as expensive. Override with TRADEM_FEE in .env.
+FEE = float(os.environ.get("TRADEM_FEE", "0.001"))
+# Allowance for order limits (exchangeRate) and for the cash a sell is planned to bring: kept at
+# the old 0.2%, because one fill in a fast minute cost 0.35% and a too-tight plan fails to fill.
+ORDER_FEE = max(FEE, 0.002)
 MIN_TRADE_USD = 5.0           # web app constant MIN_TRANSACTION_USD
 # Coin amounts are rounded down to these steps by the platform (web app currency config).
 STEP_DECIMALS = {"BTC": 5, "ETH": 4}
@@ -53,10 +58,23 @@ START_VALUE = 1_000_000.0
 # The web app shows a 2% loan fee; live tests (Dec 5) measured about 0.2% of the loan value,
 # taken from USD when the loan is opened (4 large loans cost about $1,850 each).
 LOAN_FEE = float(os.environ.get("TRADEM_LOAN_FEE", "0.002"))
-LOAN_DAILY_INTEREST = 0.10    # ASSUMPTION: 10% per day, charged at 00:00 (admin panel text)
+# Loan interest, measured from the account's loans and transactions (Dec 7-11): 1% of the loan amount
+# per night, added to the debt (the web app says 0.05%/day, its admin panel 10%/day). The server runs
+# its loan jobs in UTC: "Loan Payments (23:50)" takes coins from the wallet toward the debt and
+# "Loan Interest (00:00)" adds the interest, i.e. 00:50 and 01:00 Polish time. A loan opened at
+# 00:10 Polish time and repaid at 23:40 still paid 1%, so these are not Polish-time jobs.
+LOAN_DAILY_INTEREST = 0.01
+LOAN_CHARGE_UTC = (23, 50)    # start of the nightly loan jobs (hour, minute in UTC); interest at 00:00 UTC
+LOAN_CHARGE_WINDOW_MIN = 10.0  # minutes from the start of the jobs to the interest charge
 VALUATION_INTERVAL_MIN = 10   # the platform snapshots every portfolio every 10 minutes
-# Live check (Dec 5): 2 of 11 valuations used a price about 0.7% above the market (platform spikes).
-VALUATION_SPIKE_P = 0.15      # chance, per coin, that a valuation catches a spike
+# A valuation prices coins at Coinbase about 60 s after the snapshot's createdAt, times 0.999 (the
+# platform's 0.1% spread: liquidation value). Measured on 272 of our valuations (Dec 7-11): median
+# -0.101%, spread 0.026%. Each team is valued at its own moment, 20-140 s after the stamp.
+VALUATION_LAG_S = 60.0
+VALUATION_HAIRCUT = 0.001
+# Dec 5 (one session): 2 of 11 valuations about 0.7% above the market. Dec 7-11: 0 of 272 of ours above
+# +0.12%, and 0.24% of 3,734 valuations of seven crypto-heavy teams above +0.7% (mostly Dec 8 14:40-15:10).
+VALUATION_SPIKE_P = 0.0025    # chance, per coin, that a valuation catches a spike
 VALUATION_SPIKE_SIZE = 0.007  # how much higher the coin is valued then
 
 COINS = ("BTC", "ETH")

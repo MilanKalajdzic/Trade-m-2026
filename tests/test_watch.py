@@ -21,7 +21,7 @@ def run_cycles(monkeypatch, tmp_path, platform, steps, market=None, direction=No
     monkeypatch.setattr(bot, "_MARKET", None)          # do not reuse a market price source from another test
     done = {"n": 0}
 
-    def after_cycle(seconds, recorder):
+    def after_cycle(seconds, recorder, alerter=None):
         if done["n"] >= len(steps):
             raise KeyboardInterrupt
         steps[done["n"]](platform)

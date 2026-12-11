@@ -96,10 +96,12 @@ def test_find_me(monkeypatch):
 
 @pytest.mark.parametrize("start,hours,nights", [
     ((2026, 12, 10, 14, 0, 0), 2, 0),      # afternoon, 2 hours left
-    ((2026, 12, 10, 14, 0, 0), 24, 1),     # crosses one midnight
+    ((2026, 12, 10, 14, 0, 0), 24, 1),     # crosses one nightly charge (00:50 Polish time)
     ((2026, 12, 10, 23, 59, 59), 24, 1),   # one second before midnight
-    ((2026, 12, 11, 0, 0, 0), 23.99, 0),   # starting exactly at midnight does not count it
-    ((2026, 12, 7, 0, 0, 0), 119.99, 4),   # a full round: 4 midnights inside it
+    ((2026, 12, 11, 0, 50, 0), 23.99, 0),  # starting exactly at the charge does not count it
+    ((2026, 12, 11, 0, 0, 0), 0.5, 0),     # Polish midnight is not a charge any more
+    ((2026, 12, 11, 0, 0, 0), 1.0, 1),     # 00:50 Polish time (23:50 UTC) is
+    ((2026, 12, 7, 0, 0, 0), 119.99, 5),   # a full round from 00:00: charges at 00:50 on all 5 days
 ])
 def test_midnights_between(start, hours, nights):
     from datetime import datetime

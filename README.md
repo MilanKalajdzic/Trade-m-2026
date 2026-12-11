@@ -104,9 +104,11 @@ so start `watch` (or `record`) before the round begins and keep it running on on
   (skip with `--yes`, which `watch` does not need).
 - **Kill switch:** a file named `STOP` in the repo folder blocks every trade. Windows:
   `New-Item STOP` (remove with `Remove-Item STOP`). Mac/Linux: `touch STOP`.
-- **Midnight guard:** with `--auto`, `watch` closes any short 20 minutes before 00:00 Polish time
-  (8 minutes on a round's last night: after the 23:50 valuation) and reopens it
-  after midnight if the plan still wants it. Without `--auto`, it sends a Discord warning.
+- **Night guard:** the platform's loan jobs run in UTC: payments at 23:50 UTC and 1% interest on
+  the loan at 00:00 UTC (00:50 and 01:00 Polish time in winter). With `--auto`, `watch` closes any
+  short 20 minutes before 23:50 UTC (00:30 Polish time) and reopens it after the jobs if the plan
+  still wants it; on a round's last night it keeps the short through the 23:50 valuation and closes
+  it at 23:52 Polish time. Without `--auto`, it sends a Discord warning.
 - **Loans on the leaderboard:** the live leaderboard does not subtract open loans; the organizers
   confirmed the final ranking does. The bot subtracts other teams' loans when it reads the field,
   keeps a short through the last 23:50 valuation, closes it at 23:52 (before the midnight interest),
@@ -116,7 +118,26 @@ so start `watch` (or `record`) before the round begins and keep it running on on
   about 1% above the real market for a few seconds. Before every trade (and every $100k chunk of
   a big one) the bot compares the platform's price with Coinbase and waits, up to 3 minutes, until
   it is within 0.3%. After each fill it compares the fill with Coinbase and warns about bad fills.
-  Options: `--max-dev 0.003`, `--chunk 100000`, `--no-guard`.
+  Options: `--max-dev 0.003`, `--chunk 100000`, `--no-guard`, `--block-without-price` (hold an order
+  when neither Coinbase nor Kraken gives a price; by default it is sent and reported).
+- **Guards for unattended days** (`tradem/guards.py`, `--guards observe|enforce` or `TRADEM_GUARDS`):
+  the same error in 3 separate attempts within 30 minutes, a trade that loses over 1% of our value
+  beyond its cost (3% at once or twice a day), 5 changes of position in 2 hours, more than 5 live
+  starts an hour, a second live copy in the same folder, and a platform quote whose last trade is
+  over 2 minutes old. **observe** (the default) only writes them to `logs/guards.jsonl`, prints them
+  and sends one Discord alert. **enforce** holds back new risk (a bigger position or a flip long <->
+  short) for 1-2 hours, while reducing and closing stay allowed; a second copy exits; a frozen quote
+  is waited out like a spike. Read `logs/guards.jsonl` before switching to enforce.
+- **Value check:** at every re-plan the bot compares its own value with the platform's (our
+  leaderboard row minus our open loan) and alerts when they differ by over 1% twice in a row
+  (`logs/value_gap.jsonl`).
+- **Finals start:** the bot works out from the recorded leaderboard whether the accounts were reset
+  to $1M when the finals started (`logs/round_start.jsonl`, a Discord message). If not, it follows
+  rivals' loans from the start of the elimination. Override with `TRADEM_ROUND_RESET=yes|no`. It needs
+  the recorded leaderboard (`logs/ranking_history.jsonl`) from before the start.
+- **Off by default, not yet tried live:** `--exact-buyback` (cover a short by buying exactly the
+  coins owed) and `--venue-wait 15` (wait up to 15 s for a print from a cheaper exchange: the
+  platform's price is the last trade on any of 4 exchanges, one about 0.09% dearer).
 - **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids
   and are git-ignored.
 
@@ -154,12 +175,15 @@ Only run the bot on **one** machine at a time, or two copies will trade against 
 
 ## Assumptions to confirm on Discord
 
-From the platform's web app code, not an official spec: the 0.25% fee, loan terms (2% fee, 10%
-interest at 00:00 Polish time), that open loans count against the final value, and that the
-leaderboard id is the account id. The full question list is at the end of STRATEGY.md. The loan
-API is untested with a real account: test a $20 short before trusting it.
+Measured in the elimination (Dec 7-11): trades cost 0.1% each way vs the market, the loan fee is
+0.2%, interest is 1% of the loan at 00:00 UTC (the app says 0.05% a day, its admin panel 10%), and
+the leaderboard values coins at Coinbase about 60 s after each stamp, times 0.999. Still to confirm
+with the organizers: whether the final ranking subtracts debt and at what price, which stamp is
+final, how ties are ranked, and whether the accounts are reset for the finals. Notes:
+`USPRAWNIENIA.md` and `analizy_api/` (in Polish).
 
 ## Tests
 
-`python -m pytest` runs 89 tests offline: login and retries, trade planning, shorts and the
-midnight guard, exposure estimation, the optimizer, signals, events, alerts and the backtest.
+`python -m pytest` runs 275 tests offline: login and retries, trade planning, shorts and the
+night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
+signals, events, alerts, the safety guards and the backtest.

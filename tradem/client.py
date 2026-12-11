@@ -306,6 +306,17 @@ class TradeMClient:
         payload = self.request("GET", "/ui/api/rates", params={"currencyId": coin.upper(), "type": "current"})
         return parse_current_rate(payload)
 
+    def rate_snapshot(self, coin: str) -> dict:
+        """Live price plus where it came from: the platform shows the last trade on any exchange in
+        its Polygon feed (lastTrade: t = time in ms, x = exchange; measured Dec 11: x=1 like Coinbase,
+        x=23 like Kraken, x=2 about +0.09%, x=6). An old last trade means a frozen quote."""
+        payload = self.request("GET", "/ui/api/rates", params={"currencyId": coin.upper(), "type": "current"})
+        rates = payload.get("rates", payload) if isinstance(payload, dict) else {}
+        ticker = rates.get("ticker", rates) if isinstance(rates, dict) else {}
+        last = ticker.get("lastTrade") if isinstance(ticker, dict) else None
+        last = last if isinstance(last, dict) else {}
+        return {"price": parse_current_rate(payload), "trade_ms": last.get("t"), "venue": last.get("x")}
+
     def rate_history(self, coin: str, start_ms: int, end_ms: int, multiplier: int | None = None, timespan: str | None = None) -> list[dict]:
         """Price bars from the platform (Polygon aggregate format: t, o, h, l, c, vw)."""
         params: dict[str, Any] = {"currencyId": coin.upper(), "type": "history", "from": int(start_ms), "to": int(end_ms)}
@@ -331,6 +342,21 @@ class TradeMClient:
             "sourceWalletId": source_wallet_id,
             "destWalletId": dest_wallet_id,
             "amountFromSourceWallet": float(amount_from_source),
+            "exchangeRate": float(min_rate),
+        }
+        return self.request("POST", "/ui/api/transactions", json=body)
+
+    def create_transaction_to_dest(self, source_wallet_id: str, dest_wallet_id: str, amount_to_dest: float,
+                                   min_rate: float) -> Any:
+        """Like create_transaction, but names the amount to RECEIVE (e.g. exactly the coins a loan needs).
+        The web app sends `amountToDestinationWallet` (the README says `amountToDestWallet`); not yet
+        tried live by this bot, so callers fall back to create_transaction if it is refused."""
+        if amount_to_dest <= 0 or min_rate <= 0:
+            raise ValueError("amount_to_dest and min_rate must be positive")
+        body = {
+            "sourceWalletId": source_wallet_id,
+            "destWalletId": dest_wallet_id,
+            "amountToDestinationWallet": float(amount_to_dest),
             "exchangeRate": float(min_rate),
         }
         return self.request("POST", "/ui/api/transactions", json=body)

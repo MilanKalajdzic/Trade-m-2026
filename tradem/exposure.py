@@ -180,31 +180,64 @@ def spiked_intervals(panel: Panel, rb: np.ndarray, re: np.ndarray, exps: list["T
     return flags
 
 
-def correct_loans(panel: Panel, eth_at: np.ndarray, jump: float = 0.25) -> Panel:
+def correct_loans(panel: Panel, eth_at: np.ndarray, jump: float = 0.25, start_value: float | None = None,
+                  residual: float = 0.05, first_jump: float = 0.35, cost: float | None = None,
+                  interest: float | None = None, small_jump: float = 0.02, flat_usd: float = 5.0,
+                  settle: float = 0.002) -> Panel:
     """Values with open loans subtracted, like the final ranking (the live leaderboard does not).
 
     A team that borrows coins and sells them jumps up by the loan's value between two snapshots
     (more than +25% in 10 minutes, impossible from market moves) and stays there; repaying drops
     it back. The debt is tracked in ETH (the coin most teams short) at the price of each snapshot.
     Loans under 25% of a team's value are not detected.
+
+    start_value: the round's starting value (every account is reset to it). A team first seen above
+    (1 + first_jump) * start_value already has a loan (no team gained 35% without one in the
+    eliminations; the best was +27%): its debt starts at the excess over start_value, valued at
+    that first snapshot's price. This matters when our recording starts after the round did.
+    residual: a repayment that leaves less than this share of the debt clears it (the leftover
+    is the price difference between the snapshot and the trade, not a loan still open).
+    cost: share of the sale lost between the coins borrowed and the jump in value (the 0.1% spread
+    and the 0.2% loan fee): the debt in coins is the jump / (1 - cost) / price.
+    interest: added to a debt still open at each nightly charge (00:00 UTC; measured 1%).
+    small_jump: a smaller loan (or repayment) is caught when the team holds only USD: its value
+    stands still (within flat_usd), jumps by more than small_jump, and then moves by less than settle
+    (a share of the value; small round trips after the loan are allowed). No trade does that; seen in
+    the eliminations: a 9% loan counted as a 9% gain, and a second loan taken on the rest of the limit
+    (+4% in 10 minutes on a flat market, never repaid).
     """
+    from .config import FEE, LOAN_DAILY_INTEREST, LOAN_FEE
+    from datetime import datetime, timezone
+    cost = 1.0 - (1.0 - FEE) * (1.0 - LOAN_FEE) if cost is None else cost
+    interest = LOAN_DAILY_INTEREST if interest is None else interest
+    days = np.array([datetime.fromtimestamp(t, tz=timezone.utc).toordinal() for t in panel.times]) \
+        if len(panel.times) else np.array([], int)
     raw = panel.values
     vals = raw.copy()
     eth_at = np.asarray(eth_at, dtype=float)
     drop = -jump / (1.0 + jump)
     for j in range(raw.shape[1]):
-        debt, prev = 0.0, float("nan")
-        for t in range(raw.shape[0]):
-            v, p = raw[t, j], eth_at[t] if t < len(eth_at) else float("nan")
-            if not (np.isfinite(v) and np.isfinite(p) and p > 0):
-                continue
+        debt, prev, prev2, prev_day = 0.0, float("nan"), float("nan"), None
+        ok = [t for t in range(raw.shape[0]) if np.isfinite(raw[t, j]) and t < len(eth_at)
+              and np.isfinite(eth_at[t]) and eth_at[t] > 0]
+        nxt = {a: b for a, b in zip(ok, ok[1:])}
+        for t in ok:
+            v, p = raw[t, j], eth_at[t]
+            if debt > 0 and prev_day is not None and days[t] > prev_day:
+                debt *= (1.0 + interest) ** (days[t] - prev_day)    # held over 00:00 UTC: interest
+            prev_day = days[t]
             if np.isfinite(prev) and prev > 0:
                 change = v / prev - 1.0
-                if change > jump:                       # borrowed and sold: proceeds show up as cash
-                    debt += (v - prev) / p
-                elif change < drop and debt > 0:        # bought back and repaid
-                    debt = max(0.0, debt - (prev - v) / p)
-            prev = v
+                in_usd = (np.isfinite(prev2) and abs(prev - prev2) < flat_usd and t in nxt
+                          and abs(raw[nxt[t], j] - v) < max(flat_usd, settle * v))
+                if change > jump or (in_usd and change > small_jump):   # borrowed and sold: cash shows up
+                    debt += (v - prev) / (1.0 - cost) / p
+                elif (change < drop or (in_usd and change < -small_jump)) and debt > 0:   # bought back, repaid
+                    left = debt - (prev - v) / p
+                    debt = 0.0 if left < residual * debt else left
+            elif start_value and v > (1.0 + first_jump) * start_value:
+                debt = (v - start_value) / (1.0 - cost) / p   # borrowed before we started recording
+            prev2, prev = prev, v
             vals[t, j] = v - debt * p
     return Panel(panel.times, panel.team_ids, panel.names, vals)
 

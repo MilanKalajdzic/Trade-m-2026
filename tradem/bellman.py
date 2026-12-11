@@ -6,7 +6,7 @@ problem exactly (on a grid), by backward induction over the hours left in the ro
     state:    our value V, ETH's log return m since the solve, and our current position
     actions:  ETH weight in EXPOSURES (short with a loan, cash, half long, long)
     costs:    trading fee on the weight we change, loan fee on a new short, the nightly
-              roll of a short (closed before 00:00 Polish time and reopened after), and
+              roll of a short (closed before the 00:50-01:00 Polish-time loan charge, reopened after), and
               buying back a short at the end of the round
     market:   hourly ETH moves with fat tails (a martingale: no view on direction)
     goal:     P(V_T > C_T), where C_T is the K-th best value in the field at the end
@@ -24,7 +24,8 @@ more time left it is willing to aim higher.
 
 The policy is a lookup table over (hour, position, value, ETH return), so between solves
 the bot only looks up the action for the state it is in. Ties are counted against us
-(the platform orders equal values by registration).
+(the live leaderboard lists equal values alphabetically by team name: 380 of 380 stamps in the
+eliminations; how the final ranking breaks ties is not known).
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .config import FEE, LOAN_FEE, START_VALUE
+from .config import FEE, LOAN_FEE, START_VALUE, VALUATION_HAIRCUT
 
 EXPOSURES = (-0.97, -0.5, 0.0, 0.5, 1.0)   # ETH weight of each position (negative: short with a loan)
 STICKY = 0.001                              # switch only for at least +0.1 points of probability
@@ -195,7 +196,7 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
     """Backward induction over `hours` hourly steps.
 
     sigma_h: ETH hourly volatility, one number or one per step (events, time of day).
-    roll_after[k]: step k ends at 00:00 Polish time (a short held over it pays a roll).
+    roll_after[k]: step k contains the nightly loan charge (a short held over it pays a roll).
     current: index of the position held now.
     """
     hours = max(int(hours), 1)
@@ -230,10 +231,11 @@ def solve(value: float, eth_price: float, hours: int, sigma_h: float | Sequence[
     def padded(u: np.ndarray) -> np.ndarray:
         return np.pad(u, ((pad, pad), (k_max, k_max)), mode="edge")
 
-    # End of the round: shorts are bought back (one more trade); longs are valued as they are.
+    # End of the round: shorts are bought back (one more trade); longs are valued at the market
+    # price x 0.999 (the platform's valuation, measured), which costs the same as selling them.
     U = np.empty((npos, nx, nm), np.float32)
     for j, e in enumerate(ex):
-        close = math.log1p(-fee * abs(e)) if e < 0 else 0.0
+        close = math.log1p(-(fee if e < 0 else VALUATION_HAIRCUT) * abs(e))
         U[j] = _shift(np.pad(F, ((pad, pad), (0, 0)), mode="edge"), close, dx, pad, nx)
 
     policy = np.empty((hours, npos, nx, nm), np.int8)
@@ -324,13 +326,14 @@ def step_inputs(now, hours: int, sigma_h, round_end, events=None) -> tuple[np.nd
     """Per-step ETH volatility (one number, or a forecast per hour; scheduled events are added)
     and which steps end with a nightly roll.
 
-    A roll is a 00:00 Polish time inside the step, before the round's end. (On the last night
-    the short is closed for good: the terminal cost covers that.)
+    A roll is the platform's nightly loan charge (shorts.next_loan_charge: 23:50 UTC, i.e. 00:50
+    Polish time) inside the step, before the round's end. (On the last night the short is closed
+    for good: the terminal cost covers that.)
     """
     from datetime import timedelta
 
-    from .config import CET
     from .events import EVENTS
+    from .shorts import next_loan_charge
 
     events = EVENTS if events is None else events
     sig = np.asarray(sigma_h, dtype=float)
@@ -343,9 +346,8 @@ def step_inputs(now, hours: int, sigma_h, round_end, events=None) -> tuple[np.nd
     for k in range(hours):
         t0, t1 = now + timedelta(hours=k), now + timedelta(hours=k + 1)
         var[k] += sum(e.move_eth ** 2 for e in events if t0 < e.time <= t1)
-        local = t0.astimezone(CET)
-        midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        rolls[k] = midnight <= t1 and midnight < round_end
+        charge = next_loan_charge(t0)
+        rolls[k] = charge <= t1 and charge < round_end
     return np.sqrt(var), rolls
 
 
@@ -358,7 +360,7 @@ class LiveStep:
 
 
 def decide_live(plan: Plan | None, plan_age_h: float, value: float, eth_price: float, eth_exposure: float, *,
-                minutes_to_midnight: float, roll_before_min: float, reopen_after_min: float = 10.0,
+                minutes_to_midnight: float, roll_before_min: float, reopen_after_min: float = 20.0,
                 round_over: bool = False, last_switch: tuple | None = None,
                 now_s: float = 0.0, cooldown_min: float = 20.0, moved: float = 0.005,
                 held: float | None = None) -> LiveStep:
@@ -380,7 +382,7 @@ def decide_live(plan: Plan | None, plan_age_h: float, value: float, eth_price: f
     near_midnight = minutes_to_midnight <= roll_before_min
     if eth_exposure < -0.02 and near_midnight:
         return LiveStep("roll_close", 0.0, current,
-                        f"midnight in {minutes_to_midnight:.0f} min: close the short (10% interest at 00:00)")
+                        f"midnight in {minutes_to_midnight:.0f} min: close the short (1% loan interest at 01:00 Polish time)")
     if plan is None:
         return LiveStep("wait", current, current, "no plan yet")
     j = plan.action(plan_age_h, value, eth_price, here)

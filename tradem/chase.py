@@ -3,8 +3,9 @@
 Chase: hold the risk position (long ETH, or short ETH with a loan) until our value reaches
 start * (1 + lock_gain). Lock: then go to cash and stay there for the rest of the round.
 
-Shorts pay 10% interest at every 00:00 Polish time, so a short is closed shortly before midnight
-and opened again a few minutes after it ("rolling"). Being in cash right after such a roll looks
+Shorts pay 1% interest at every 00:00 UTC (01:00 Polish time, after the platform's 23:50 UTC
+loan-payment job), so a short is closed shortly before 00:50 Polish time and opened again after
+01:00 ("rolling"). "Midnight" below means that nightly charge (shorts.next_loan_charge). Being in cash right after such a roll looks
 exactly like being locked in, which is why the mode (chase or locked) is kept in a state file.
 
 Backtest (docs/RESEARCH.md section 7, loan fee 0 as measured in practice): short lock beat long lock
@@ -21,9 +22,9 @@ from datetime import datetime, timezone
 
 from .config import FEE, START_VALUE
 
-ROLL_BEFORE_MIN = 20.0     # close a short this many minutes before midnight
+ROLL_BEFORE_MIN = 20.0     # close a short this many minutes before the nightly charge (00:30 Polish time)
 LAST_NIGHT_ROLL_BEFORE_MIN = 8.0    # a round's last night: close at 23:52, after the 23:50 valuation
-REOPEN_AFTER_MIN = 10.0    # open it again this many minutes after midnight
+REOPEN_AFTER_MIN = 20.0    # open it again this long after the charge starts (00:10 UTC, 10 min after the interest)
 
 
 @dataclass
@@ -71,14 +72,16 @@ def refresh_state(state: ChaseState, now: datetime, round_start: datetime) -> bo
 
 
 def roll_before(now: datetime, round_end: datetime, minutes_to_midnight: float) -> float:
-    """Minutes before midnight at which a short is closed.
+    """Minutes before the nightly loan charge at which a short is closed.
 
-    On a round's last night the short is kept through the 23:50 valuation (the organizers confirmed
-    the final ranking subtracts loans) and closed at 23:52, with 8 minutes to spare before the 10%
-    midnight interest.
+    On a round's last night (the round ends before the next charge) the short is kept through the
+    23:50 valuation (the organizers confirmed the final ranking subtracts loans) and closed
+    LAST_NIGHT_ROLL_BEFORE_MIN minutes before the round's end, i.e. at 23:52. Since the charge is
+    later than the round's end, that is (charge - end) + 8 minutes before the charge.
     """
-    if now <= round_end and (round_end - now).total_seconds() / 60.0 < minutes_to_midnight + 1.0:
-        return LAST_NIGHT_ROLL_BEFORE_MIN
+    to_end = (round_end - now).total_seconds() / 60.0
+    if now <= round_end and to_end < minutes_to_midnight + 1.0:
+        return max(minutes_to_midnight - to_end, 0.0) + LAST_NIGHT_ROLL_BEFORE_MIN
     return ROLL_BEFORE_MIN
 
 
@@ -107,7 +110,7 @@ def decide(state: ChaseState, value: float, eth_exposure: float, *, direction: s
     if direction == "short":
         if minutes_to_midnight <= roll_before_min:
             if not flat:
-                return "roll_close", f"midnight in {minutes_to_midnight:.0f} min: close the short (10% interest at 00:00)"
+                return "roll_close", f"midnight in {minutes_to_midnight:.0f} min: close the short (1% loan interest at 01:00 Polish time)"
             return "wait", "too close to midnight to open a short"
         if minutes_to_midnight > 24 * 60 - REOPEN_AFTER_MIN:
             return "wait", "just after midnight: waiting a few minutes before opening the short again"

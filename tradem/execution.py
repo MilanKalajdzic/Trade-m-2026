@@ -18,13 +18,13 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .config import FEE, MIN_TRADE_USD, floor_coin
+from .config import FEE, ORDER_FEE, MIN_TRADE_USD, floor_coin
 
 # Widening tolerances for the price limit when the platform answers "Invalid exchange rate".
 RATE_TOLERANCES = (0.005, 0.015, 0.03)
 
 
-def min_rate(side: str, price: float, fee: float = FEE, slippage: float = 0.005) -> float:
+def min_rate(side: str, price: float, fee: float = ORDER_FEE, slippage: float = 0.005) -> float:
     """Worst acceptable rate for the platform's exchangeRate field.
 
     Buy: coins per USD after the fee, minus slippage. Sell: USD per coin after the fee,
@@ -59,7 +59,7 @@ def is_rate_rejection(exc: Exception) -> bool:
 
 
 def send_with_rate_retry(client: Any, source_id: str, dest_id: str, amount: float, side: str, coin: str, *,
-                         reference: Callable[[str], float] | None = None, fee: float = FEE,
+                         reference: Callable[[str], float] | None = None, fee: float = ORDER_FEE,
                          tolerances: tuple[float, ...] = RATE_TOLERANCES,
                          sleep: Callable[[float], None] | None = None) -> tuple[Any, float]:
     """Send a trade; if the platform rejects our price limit, retry with a fresh price and a wider
@@ -106,6 +106,12 @@ def fill_cost(side: str, fill: float, reference: float) -> float:
     return fill / reference - 1.0 if side == "BUY" else 1.0 - fill / reference
 
 
+# The smallest last-trade age seen in this process: our clock's offset from the platform's (the
+# last trade is normally under 3 s old). Ages are measured from it, so a PC clock a few minutes off
+# does not make every quote look frozen. The very first quote can therefore not look frozen.
+_AGE_FLOOR: dict = {}
+
+
 @dataclass
 class PriceGuard:
     client: Any
@@ -117,16 +123,67 @@ class PriceGuard:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.time
     out: Callable[[str], None] = print
+    # No market price at all (Coinbase and the backup both silent): the order would go out with no
+    # check. Observation mode (default) only reports it; True holds the order like a spike would.
+    block_without_reference: bool = False
+    on_blind: Callable[[str], None] | None = None
+    last: dict | None = None              # the last check: platform and market price, deviation, source
+    # Frozen quote: the platform's last trade is older than this. Observation (default) reports it;
+    # block_frozen=True holds the order like a spike (guards in enforce mode).
+    stale_age_s: float = 120.0
+    block_frozen: bool = False
+    # Which exchange printed last decides the price (+0.09% on x=2): wait up to venue_wait_s for a
+    # buy to see a print within venue_edge of the market, or a sell to see one above it. 0 = off.
+    venue_wait_s: float = 0.0
+    venue_edge: float = 0.0005
+    venue_poll_s: float = 1.0
 
     def check(self, coin: str) -> tuple[float, float, float]:
         """(platform price, market price, deviation). Deviation is nan if the market is unknown."""
-        platform = float(self.client.rate(coin))
+        snap = None
+        if hasattr(self.client, "rate_snapshot"):
+            try:
+                snap = self.client.rate_snapshot(coin)
+            except Exception:
+                snap = None
+        platform = float(snap["price"]) if snap else float(self.client.rate(coin))
         try:
             market = float(self.reference(coin)) if self.reference else float("nan")
         except Exception:
             market = float("nan")
         dev = platform / market - 1.0 if market and math.isfinite(market) else float("nan")
+        source = getattr(getattr(self.reference, "__self__", None), "last_source", None)
+        age = float("nan")
+        if snap and snap.get("trade_ms"):
+            try:
+                raw = time.time() - float(snap["trade_ms"]) / 1000.0
+                floor = min(raw, _AGE_FLOOR.get("s", raw))
+                _AGE_FLOOR["s"] = floor
+                age = raw - floor
+            except (TypeError, ValueError):
+                pass
+        self.last = {"coin": coin, "platform": platform, "market": market, "dev": dev, "source": source,
+                     "venue": snap.get("venue") if snap else None, "age_s": age}
         return platform, market, dev
+
+    def frozen(self) -> bool:
+        age = (self.last or {}).get("age_s", float("nan"))
+        return age == age and age > self.stale_age_s
+
+    def _prefer_venue(self, coin: str, side: str, dev: float) -> None:
+        """A few seconds for a cheaper print: a buy waits out the dearer exchange, a sell waits for it."""
+        def good(d: float) -> bool:
+            return d <= self.venue_edge if side == "BUY" else d >= self.venue_edge
+        if self.venue_wait_s <= 0 or not math.isfinite(dev) or good(dev) or (self.last or {}).get("venue") is None:
+            return                     # off, no market price, already good, or a quote without its exchange
+        start = self.clock()
+        while self.clock() - start < self.venue_wait_s:
+            self.sleep(self.venue_poll_s)
+            _, _, d = self.check(coin)
+            if math.isfinite(d) and good(d) and self.fair(side, d):
+                break
+        if self.last is not None:
+            self.last["venue_wait_s"] = round(self.clock() - start, 1)
 
     def fair(self, side: str, dev: float) -> bool:
         if not math.isfinite(dev) or abs(dev) > self.max_spike:
@@ -138,10 +195,41 @@ class PriceGuard:
     def wait(self, coin: str, side: str) -> bool:
         """True once the platform price is fair for this side, False after max_wait_s."""
         start = self.clock()
-        warned = False
+        warned = blind_told = frozen_told = venue_done = False
         while True:
             platform, market, dev = self.check(coin)
-            if self.fair(side, dev):
+            frozen = self.frozen()
+            if frozen and not frozen_told:
+                frozen_told = True
+                msg = (f"the platform's {coin} quote looks frozen: its last trade is "
+                       f"{self.last.get('age_s', 0):.0f}s old" + (" - holding this " + side.lower() if self.block_frozen
+                                                                 else f" (observation: this {side.lower()} goes ahead)"))
+                self.out("  !! " + msg)
+                if self.on_blind:
+                    try:
+                        self.on_blind(msg)
+                    except Exception:
+                        pass
+            blind = not math.isfinite(dev)
+            if blind and not blind_told:
+                blind_told = True
+                msg = (f"no market price for {coin} (Coinbase and the backup did not answer): this {side.lower()} "
+                       f"at the platform's ${platform:,.2f} has no price check"
+                       + (" - holding it" if self.block_without_reference else " (observation: sent anyway)"))
+                self.out("  !! " + msg)
+                if self.on_blind:
+                    try:
+                        self.on_blind(msg)
+                    except Exception:
+                        pass
+            if self.fair(side, dev) and not (blind and self.block_without_reference) \
+                    and not (frozen and self.block_frozen):
+                if not venue_done:
+                    venue_done = True
+                    self._prefer_venue(coin, side, dev)
+                    after = (self.last or {}).get("dev", dev)
+                    if not self.fair(side, after):
+                        continue          # the price jumped while we waited for a cheaper print: check again
                 if warned:
                     self.out(f"  {coin} price back to normal ({dev:+.2%} vs market)")
                 return True

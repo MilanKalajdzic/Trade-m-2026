@@ -38,7 +38,7 @@ def sleep_seconds(interval: float, has_loan: bool, minutes_to_midnight: float, g
 def decide(best: Allocation, gain: float, has_loan: bool, minutes_to_midnight: float,
            minutes_since_trade: float, s: Settings, current: Allocation | None = None) -> Action:
     if has_loan and minutes_to_midnight <= s.guard_min:
-        why = f"short open {minutes_to_midnight:.0f} min before midnight: 10% interest at 00:00"
+        why = f"short open {minutes_to_midnight:.0f} min before midnight: 1% loan interest at 01:00 Polish time"
         return Action("cover" if (s.auto or s.auto_cover) else "alert", None, why)
     if current is not None and abs(best.w_btc - current.w_btc) + abs(best.w_eth - current.w_eth) < 0.02:
         plan = f" (plan: {best.name})" if best.lock_at else ""

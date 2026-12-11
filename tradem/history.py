@@ -35,6 +35,7 @@ class RankingRecorder:
         self.path = path
         self.last_stamp: str | None = None
         self.last_key: str | None = None
+        self.platform_stamp: str | None = None   # newest valuation time the platform reported
         if os.path.exists(path):
             last = None
             with open(path) as fh:
@@ -65,6 +66,8 @@ class RankingRecorder:
             stamp = max(stamps, key=parse_iso) if stamps else None
         except Exception:
             stamp = None
+        if stamp is not None:
+            self.platform_stamp = stamp
         if stamp is None:
             # No platform time stamp: save when values change, or every 10 minutes.
             if key == self.last_key and self.last_stamp and (now.timestamp() - parse_iso(self.last_stamp)) < 600:
@@ -81,6 +84,15 @@ class RankingRecorder:
             fh.write(json.dumps(record) + "\n")
         self.last_stamp, self.last_key = stamp, key
         return record
+
+
+def stamp_gap_minutes(recorder: Any, now: datetime | None = None) -> float | None:
+    """Minutes since the newest valuation we know of (the platform's stamp, else our last save)."""
+    stamp = getattr(recorder, "platform_stamp", None) or getattr(recorder, "last_stamp", None)
+    if not stamp:
+        return None
+    now = now or datetime.now(timezone.utc)
+    return (now.timestamp() - parse_iso(stamp)) / 60.0
 
 
 def load_history(path: str, start: datetime, end: datetime) -> list[dict]:

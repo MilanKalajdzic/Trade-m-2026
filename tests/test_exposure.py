@@ -138,3 +138,109 @@ def test_platform_price_spikes_at_snapshots_are_filtered_out():
     for name, (wb, we) in teams.items():
         assert abs(est[name].total - (wb + we)) < 0.03, (name, est[name].total)
         assert est[name].changes == 0, name                # a spike is not a trade
+
+
+def test_loan_taken_before_the_recording_counts_from_the_first_snapshot():
+    import pytest
+    from tradem.exposure import Panel, correct_loans
+    times = np.arange(4) * 600.0
+    eth = np.array([1500, 1500, 1450, 1450], float)
+    coins = 0.97e6 / 1500
+    shorter = np.array([1.97e6, 1.97e6, 1.97e6, 1.97e6])        # already short when we started
+    p = Panel(times, ["S"], {"S": "S"}, shorter[:, None])
+    assert correct_loans(p, eth).values[0, 0] == pytest.approx(1.97e6)          # not detected without it
+    v = correct_loans(p, eth, start_value=1e6, cost=0.0).values[:, 0]
+    assert v[0] == pytest.approx(1e6) and v[2] == pytest.approx(1.97e6 - coins * 1450)
+
+
+def test_repaid_loan_leaves_no_phantom_debt():
+    import pytest
+    from tradem.exposure import Panel, correct_loans
+    times = np.arange(5) * 600.0
+    eth = np.array([1500, 1500, 1500, 1500, 1500], float)      # snapshots at 1,500, the trade at 1,490
+    coins = 0.97e6 / 1500
+    real_after = 1.97e6 - coins * 1490                         # bought back at 1,490 between snapshots
+    team = np.array([1e6, 1.97e6, 1.97e6, real_after, real_after])
+    p = Panel(times, ["S"], {"S": "S"}, team[:, None])
+    v = correct_loans(p, eth).values[:, 0]
+    assert v[3] == pytest.approx(real_after) and v[4] == pytest.approx(real_after)
+
+
+def test_field_subtracts_a_loan_opened_before_the_exposure_window(tmp_path):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from tradem import engine
+    start = datetime(2026, 12, 14, 0, 0, tzinfo=timezone(timedelta(hours=1)))
+    now = start + timedelta(hours=20)
+    path = tmp_path / "h.jsonl"
+    with open(path, "w") as fh:
+        for k in range(0, 20 * 6 + 1):
+            t = start + timedelta(minutes=10 * k)
+            short = 1e6 if k < 6 else 1.97e6                      # borrowed and sold at 01:00, 19 h ago
+            snap = [{"id": "S", "name": "S", "latestBaseCurrencyBalance": str(short)},
+                    {"id": "I", "name": "I", "latestBaseCurrencyBalance": "1000000"}]
+            fh.write(json.dumps({"createdAt": t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                 "snapshot": snap}) + "\n")
+
+    class Client:
+        def ranking_timeline(self, a, b):
+            return []
+
+    class Cb:
+        def closes(self, coin, a, b, granularity=60):
+            t = np.arange(a.timestamp() // 60 * 60, b.timestamp() + 60, granularity)
+            return t, np.full(len(t), 1500.0 if coin == "ETH" else 50_000.0)
+
+    field = engine.build_field(Client(), Cb(), hours=6, now=now, history_path=str(path), since=start)
+    assert field.panel.times[0] >= (now - timedelta(hours=6)).timestamp() - 1   # exposures: last 6 h only
+    j = field.panel.team_ids.index("S")
+    from tradem.config import FEE, LOAN_FEE
+    coins = 0.97e6 / ((1 - FEE) * (1 - LOAN_FEE)) / 1500                       # borrowed, before the costs
+    assert abs(field.panel.values[-1, j] - (1.97e6 - coins * 1500)) < 1.0      # the old loan is subtracted
+    old = engine.build_field(Client(), Cb(), hours=6, now=now, history_path=str(path), since=None)
+    assert old.panel.values[-1, old.panel.team_ids.index("S")] > 1.9e6          # what the 6-hour window saw
+
+
+def test_debt_includes_the_opening_costs_and_nightly_interest():
+    import pytest
+    from datetime import datetime, timezone
+    from tradem.exposure import Panel, correct_loans
+    t0 = datetime(2026, 12, 14, 23, 30, tzinfo=timezone.utc).timestamp()
+    times = t0 + np.arange(6) * 600.0                            # 23:30 ... 00:20 UTC: one nightly charge
+    eth = np.full(6, 1500.0)
+    coins = 650.0
+    proceeds = coins * 1500 * (1 - 0.001) * (1 - 0.002)         # 0.1% spread, then the 0.2% loan fee
+    team = np.array([1e6] + [1e6 + proceeds] * 5)                # the leaderboard never subtracts the loan
+    p = Panel(times, ["S"], {"S": "S"}, team[:, None])
+    v = correct_loans(p, eth, cost=1 - 0.999 * 0.998, interest=0.01).values[:, 0]
+    assert v[1] == pytest.approx(1e6 + proceeds - coins * 1500)              # opening cost: about -0.3%
+    assert v[3] == pytest.approx(1e6 + proceeds - coins * 1.01 * 1500)       # after 00:00 UTC: +1% debt
+
+
+def test_a_small_loan_taken_in_cash_is_caught():
+    import pytest
+    from tradem.exposure import Panel, correct_loans
+    times = np.arange(7) * 600.0
+    eth = np.array([1410, 1410, 1411, 1419, 1423, 1430, 1425], float)
+    knfo = np.array([999_052, 999_052, 999_052, 1_092_558, 1_092_558, 1_092_558, 1_092_558], float)  # Dec 8
+    mover = np.array([1e6, 1.01e6, 1.0e6, 1.03e6, 1.04e6, 1.05e6, 1.04e6], float)     # holds coins: no loan
+    p = Panel(times, ["K", "M"], {"K": "K", "M": "M"}, np.c_[knfo, mover])
+    v = correct_loans(p, eth, cost=0.0).values
+    coins = 93_506 / 1419
+    assert v[3, 0] == pytest.approx(999_052, abs=1) and v[6, 0] == pytest.approx(1_092_558 - coins * 1425)
+    assert np.allclose(v[:, 1], mover)                         # moving values are left alone
+
+
+def test_a_second_loan_on_the_rest_of_the_limit_is_caught():
+    import pytest
+    from tradem.exposure import Panel, correct_loans
+    # a team on Dec 9: loan, a second loan on the rest of the limit, small round trips, one repayment
+    vals = np.array([1_173_568, 1_173_568, 2_248_751, 2_248_751, 2_338_174, 2_335_594, 2_333_659,
+                     1_270_020, 1_270_020], float)
+    times = np.arange(len(vals)) * 600.0
+    eth = np.full(len(vals), 1435.0)
+    v = correct_loans(Panel(times, ["T"], {"T": "T"}, vals[:, None]), eth, cost=0.0).values[:, 0]
+    left = 1_075_183 + 89_423 - 1_063_639                     # the second loan is still owed
+    assert v[4] == pytest.approx(1_173_568, abs=1)
+    assert v[-1] == pytest.approx(1_270_020 - left, abs=1)
+

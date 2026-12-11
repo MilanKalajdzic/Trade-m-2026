@@ -93,7 +93,7 @@ def test_step_inputs_mark_midnight_rolls_and_events():
     fomc = Event("x", datetime(2026, 12, 9, 23, 0, tzinfo=CET), 0.0, 0.02)
     sig, rolls = B.step_inputs(now, 50, 0.01, end, events=[fomc])
     assert sig[0] == pytest.approx(math.hypot(0.01, 0.02)) and sig[1] == pytest.approx(0.01)
-    assert rolls[1] and rolls[25] and rolls.sum() == 2      # 00:00 on Dec 10 and Dec 11
+    assert rolls[2] and rolls[26] and rolls.sum() == 2      # 00:50 Polish time (23:50 UTC) on Dec 10 and Dec 11
     _, last = B.step_inputs(datetime(2026, 12, 11, 22, 0, tzinfo=CET), 2, 0.01, end)
     assert not last.any()                                    # the round's end is not a roll
 
@@ -255,7 +255,7 @@ def test_leaderboard_values_get_open_loans_subtracted():
     shorter[6] = shorter[7] = 1.97e6 - coins * 1400         # repaid at $1,400: real value stays
     idle = [1e6] * 8
     p = Panel(times, ["S", "I"], {"S": "S", "I": "I"}, np.array([shorter, idle], float).T)
-    v = correct_loans(p, eth).values
+    v = correct_loans(p, eth, cost=0.0).values                 # costs: test_exposure
     assert v[3, 0] == pytest.approx(1e6)                    # the moment of the loan: no gain at all
     assert v[5, 0] == pytest.approx(1.97e6 - coins * 1400)  # ETH fell: the short made money
     assert v[7, 0] == pytest.approx(v[5, 0])                # after repaying: same real value

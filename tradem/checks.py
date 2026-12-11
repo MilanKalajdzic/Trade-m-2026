@@ -39,10 +39,14 @@ def tie_order(ranking: list[dict]) -> dict[str, Any]:
             "none of name/id order (probably registration time or database order)", "names": names[:8]}
 
 
-def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: float) -> list[tuple[float, float]]:
+def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: float, *, lag_s: float = 0.0,
+                   haircut: float = 0.0) -> list[tuple[float, float]]:
     """(time, coin price used by the valuation) for each recorded snapshot of our team.
 
     Assumes we held `usd` dollars and `coin_units` of a single coin, unchanged, the whole time.
+    lag_s / haircut: the platform values coins at the market price about lag_s after the stamp,
+    times (1 - haircut) (measured: 60 s, 0.1%). With them the result is comparable with the market
+    price at that moment; without them it shows a steady -0.1% that is not a spike.
     """
     if coin_units <= 0:
         return []
@@ -54,7 +58,7 @@ def implied_prices(records: list[dict], team_id: str, usd: float, coin_units: fl
                     value = float(e.get("latestBaseCurrencyBalance"))
                 except (TypeError, ValueError):
                     continue
-                latest[parse_iso(rec["createdAt"])] = (value - usd) / coin_units
+                latest[parse_iso(rec["createdAt"]) + lag_s] = (value - usd) / coin_units / (1.0 - haircut)
     out = sorted(latest.items())
     return out
 

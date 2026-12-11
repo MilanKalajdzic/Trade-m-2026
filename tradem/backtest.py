@@ -404,9 +404,13 @@ class BellmanPolicy:
 
     def __init__(self, target_rank: int, *, resolve_h: int = 24, n_sims: int = 6000, dx: float = 0.0015,
                  exposures=None, exposure_noise: float = 0.1, ties_against_us: bool = True,
-                 sticky: float | None = None, seed: int = 0, z: np.ndarray | None = None, vol: str = "ewma"):
+                 sticky: float | None = None, seed: int = 0, z: np.ndarray | None = None, vol: str = "ewma",
+                 anchor_on_value: bool = True):
         from . import bellman
         self.k = target_rank
+        # Grid on our own value (as live since Dec 11), or on $1M as before: near $1M the old grid
+        # snapped e.g. $1,000,108 to exactly $1M, a lost tie with the idle teams.
+        self.anchor_on_value = anchor_on_value
         self.resolve_h = resolve_h
         self.n_sims = n_sims
         self.dx = dx
@@ -451,6 +455,7 @@ class BellmanPolicy:
         rolls = [w.is_cet_midnight(h + s + 1) and h + s + 1 < ROUND_H for s in range(horizon)]
         current = bellman.nearest_position(book.weights(pb, pe)[1], self.exposures)
         self.plan = bellman.solve(book.value(pb, pe), pe, horizon, sigma, m, cut, current=current,
+                                  wall=book.value(pb, pe) if self.anchor_on_value else bellman.START_VALUE,
                                   exposures=self.exposures, roll_after=rolls, dx=self.dx, sticky=self.sticky,
                                   z=self.z)
         self.solved_h = h
