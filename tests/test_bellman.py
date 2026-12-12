@@ -297,3 +297,11 @@ def test_best_position_shown_on_a_tie_is_the_held_one_or_the_safest():
     assert ex[bot._best_position([1.0] * 5, ex, here=2)] == 0.0          # all sure: hold cash, not "short"
     assert ex[bot._best_position([1.0] * 5, ex, here=4)] == 1.0          # holding long: keep it
     assert ex[bot._best_position([0.5, 0.6, 0.6, 0.7, 0.6], ex, here=2)] == 0.5
+
+
+def test_compliance_counts_only_trades_inside_the_round_in_either_time_zone():
+    from datetime import timezone
+    start = datetime(2026, 12, 14, 0, 0, tzinfo=CET)                 # 23:00 UTC on Dec 13
+    assert bot._compliance_since(start) == datetime(2026, 12, 14, 0, 0, tzinfo=timezone.utc)
+    assert bot.COMPLIANCE_AFTER_H == 3.0                                # 03:00 Polish time: inside the round either way
+    assert start + timedelta(hours=bot.COMPLIANCE_AFTER_H) > bot._compliance_since(start) + timedelta(hours=1)

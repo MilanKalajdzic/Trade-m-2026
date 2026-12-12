@@ -24,6 +24,16 @@ class Event:
 EVENTS = (
     Event("FOMC rate decision", datetime(2026, 12, 9, 20, 0, tzinfo=CET), 0.0166, 0.0178),
     Event("US CPI (November)", datetime(2026, 12, 10, 14, 30, tzinfo=CET), 0.0100, 0.0107),
+    # Finals week (Dec 14-18). No FOMC and no CPI in the window. No study measures crypto's reaction to
+    # these releases, so the sizes are judgement calls (research report "TradeM 2026 finals strategy"):
+    # about half the CPI entry for PPI, retail sales and the ECB/BoE pair (both hikes mostly priced), and
+    # CPI-sized for the BoJ (all 70 economists in a Reuters poll expect a hike; yen carry with USD/JPY at
+    # 161). The BoJ lands in hours the time-of-day volatility profile treats as quiet; its time is not
+    # confirmed. The Dec 18 Deribit weekly expiry is small (ETH about $0.14bn) and left out.
+    Event("US PPI (November)", datetime(2026, 12, 15, 14, 30, tzinfo=CET), 0.0047, 0.0050),
+    Event("US retail sales (November)", datetime(2026, 12, 16, 14, 30, tzinfo=CET), 0.0047, 0.0050),
+    Event("ECB and BoE rate decisions", datetime(2026, 12, 17, 14, 15, tzinfo=CET), 0.0047, 0.0050),
+    Event("BoJ rate decision (time unconfirmed)", datetime(2026, 12, 18, 4, 30, tzinfo=CET), 0.0103, 0.0110),
 )
 
 

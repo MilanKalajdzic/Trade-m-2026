@@ -51,3 +51,13 @@ def test_event_variance_widens_the_simulation():
     rb1, _ = simulate_market(100_000, 6, stats, extra_var=(0.0166 ** 2, 0.0178 ** 2), rng=np.random.default_rng(1))
     expected = np.sqrt(0.008 ** 2 * 6 + 0.0166 ** 2) / np.sqrt(0.008 ** 2 * 6)
     assert np.std(np.log1p(rb1)) / np.std(np.log1p(rb0)) == pytest.approx(expected, rel=0.03)
+
+
+def test_finals_week_events():
+    finals = datetime(2026, 12, 14, 0, 0, tzinfo=CET)
+    names = [e.name for e in events_between(finals, 5 * 24)]
+    assert len(names) == 4 and not any("FOMC" in n or "CPI" in n for n in names)
+    boj = next(e for e in EVENTS if e.name.startswith("BoJ"))
+    assert boj.move_eth > max(e.move_eth for e in EVENTS if e.time > finals and e is not boj)
+    vb, ve = extra_variance(finals, 5 * 24)
+    assert ve == pytest.approx(3 * 0.0050 ** 2 + 0.0110 ** 2)

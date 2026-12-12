@@ -1112,8 +1112,16 @@ def _adds_risk(step) -> bool:
     return step.target * step.current < 0 or abs(step.target) > abs(step.current)
 
 
-COMPLIANCE_AFTER_H = 1.0     # rules Sec. 4(4): a team needs one trade in the final round; check this long in
+COMPLIANCE_AFTER_H = 3.0     # rules Sec. 4(4): a team needs one trade in the final round; check this long in
 COMPLIANCE_USD = 20.0
+
+
+def _compliance_since(start: datetime) -> datetime:
+    """From when a trade surely counts for the round. The Regulations give no time zone: the bot
+    assumes Polish time, but if the organisers use UTC the round starts an hour later. Only trades
+    after both readings of the start count, and the check runs COMPLIANCE_AFTER_H hours in, so it is
+    well inside the round either way and clear of the 00:00 UTC loan-interest job."""
+    return max(start, start.replace(tzinfo=timezone.utc))
 
 
 def _traded_since(path: str, since: datetime) -> bool:
@@ -1202,7 +1210,7 @@ def cmd_watch_bellman(args) -> None:
             key = rnd["start"].isoformat()
             if args.auto and args.live and not round_over and not complied.get(key) \
                     and now >= rnd["start"] + timedelta(hours=COMPLIANCE_AFTER_H):
-                if _traded_since(os.path.join(LOG_DIR, "trades.csv"), rnd["start"]):
+                if _traded_since(os.path.join(LOG_DIR, "trades.csv"), _compliance_since(rnd["start"])):
                     complied[key] = True
                 else:
                     _compliance_trade(client, acc, args, alerter)
