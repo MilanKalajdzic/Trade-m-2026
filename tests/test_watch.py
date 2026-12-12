@@ -1,8 +1,15 @@
 """The lock-in watch loop end to end, against the fake platform from the self-test tests."""
+from datetime import datetime
+
 import pytest
 
 import bot
 from tests.test_selftest import FakePlatform
+from tradem.config import CET
+
+# The loop moves on to the next round once a round has ended, so the tests run at a fixed time in
+# the middle of the elimination instead of today's date.
+IN_ROUND = datetime(2026, 12, 9, 12, 0, tzinfo=CET)
 
 
 def run_cycles(monkeypatch, tmp_path, platform, steps, market=None, direction=None, argv_extra=()):
@@ -19,6 +26,8 @@ def run_cycles(monkeypatch, tmp_path, platform, steps, market=None, direction=No
             return (market or platform.prices)[coin]
     monkeypatch.setattr(bot, "Coinbase", FakeCoinbase)
     monkeypatch.setattr(bot, "_MARKET", None)          # do not reuse a market price source from another test
+    if getattr(bot._now, "__name__", "") == "_now":    # a test that set its own clock keeps it
+        monkeypatch.setattr(bot, "_now", lambda: IN_ROUND)
     done = {"n": 0}
 
     def after_cycle(seconds, recorder, alerter=None):
