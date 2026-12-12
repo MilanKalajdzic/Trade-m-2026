@@ -260,3 +260,40 @@ def test_leaderboard_values_get_open_loans_subtracted():
     assert v[5, 0] == pytest.approx(1.97e6 - coins * 1400)  # ETH fell: the short made money
     assert v[7, 0] == pytest.approx(v[5, 0])                # after repaying: same real value
     assert np.all(v[:, 1] == 1e6)                           # an idle team is untouched
+
+
+def test_traded_since_reads_only_live_successful_trades(tmp_path):
+    path = tmp_path / "trades.csv"
+    path.write_text("time,mode,side,coin,amount_from_source,usd_notional,min_rate,status,detail\n"
+                    "2026-12-14T00:30:00+00:00,DRY,BUY,ETH,20,20,1,ok,\n"
+                    "2026-12-14T00:40:00+00:00,LIVE,LOAN,ETH,1,1,0,ok,\n"
+                    "2026-12-14T00:50:00+00:00,LIVE,BUY,ETH,20,20,1,error,\n")
+    start = datetime(2026, 12, 14, 0, 0, tzinfo=CET)
+    assert not bot._traded_since(str(path), start)
+    with open(path, "a") as fh:
+        fh.write("2026-12-14T01:00:00+00:00,LIVE,SELL,ETH,1,1500,1,ok,\n")
+    assert bot._traded_since(str(path), start)
+    assert not bot._traded_since(str(path), datetime(2026, 12, 15, 0, 0, tzinfo=CET))
+    assert not bot._traded_since(str(tmp_path / "missing.csv"), start)
+
+
+def test_a_round_never_ends_without_a_trade(monkeypatch, tmp_path):
+    """Rules Sec. 4(4): no trade in the final round means no prize. Here every position is a sure
+    top K (we are the only team), so the plan holds cash; the bot still makes one token buy."""
+    p = FakePlatform(fee=0.001)
+    monkeypatch.setattr(bot, "_now", lambda: datetime(2026, 12, 15, 12, 0, tzinfo=CET))   # finals, day 2
+    monkeypatch.setattr(bot, "minutes_to_midnight", lambda: 600.0)
+    monkeypatch.setattr(bot, "_context", lambda cb: bot.engine.fallback_context())
+    monkeypatch.setattr(bot.engine, "build_field", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no history")))
+    run_cycles(monkeypatch, tmp_path, p, [lambda pl: None, lambda pl: None],
+               argv_extra=["--strategy", "bellman", "--round", "final"])
+    assert 0 < p.bal["ETH"] * p.prices["ETH"] < 25           # one $20 buy, nothing else
+    # The log is stamped with the real clock, so look from before today rather than from the faked round start.
+    assert bot._traded_since(str(tmp_path / "logs" / "trades.csv"), datetime(2020, 1, 1, tzinfo=CET))
+
+
+def test_best_position_shown_on_a_tie_is_the_held_one_or_the_safest():
+    ex = B.EXPOSURES
+    assert ex[bot._best_position([1.0] * 5, ex, here=2)] == 0.0          # all sure: hold cash, not "short"
+    assert ex[bot._best_position([1.0] * 5, ex, here=4)] == 1.0          # holding long: keep it
+    assert ex[bot._best_position([0.5, 0.6, 0.6, 0.7, 0.6], ex, here=2)] == 0.5

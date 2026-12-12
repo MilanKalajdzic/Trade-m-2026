@@ -920,6 +920,12 @@ def _round_start_info(rnd: dict, alerter: "Alerter | None" = None):
     return info
 
 
+def _best_position(chances, exposures, here: int) -> int:
+    """The best position to show: highest chance; on a tie the one we hold, then the least risky
+    (the same tie rule as the plan, so a sure win does not read as "best: short")."""
+    return max(range(len(chances)), key=lambda j: (round(float(chances[j]), 6), j == here, -abs(exposures[j])))
+
+
 def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, rnd: dict, now: datetime, args,
                    held: float | None = None):
     """Solve the Bellman plan for the rest of the round from the live field."""
@@ -960,7 +966,7 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
     plan = bellman.solve(value, acc.prices["ETH"], hours, sig, m, cut, current=current, roll_after=rolls,
                          sticky=args.sticky, wall=value)   # grid on our value: $1,000,108 is not a tie at $1M
     chances = plan.chances(value, acc.prices["ETH"])
-    best = int(np.argmax(chances))
+    best = _best_position(chances, plan.exposures, current)
     menu = " | ".join(f"{bellman.position_name(e)} {c:.1%}" for e, c in zip(plan.exposures, chances))
     rank = next((i + 1 for i, e in enumerate(ranking) if str(e.get("id")) == me), None)
     mine = next((e for e in ranking if str(e.get("id")) == me), None)
@@ -1106,6 +1112,39 @@ def _adds_risk(step) -> bool:
     return step.target * step.current < 0 or abs(step.target) > abs(step.current)
 
 
+COMPLIANCE_AFTER_H = 1.0     # rules Sec. 4(4): a team needs one trade in the final round; check this long in
+COMPLIANCE_USD = 20.0
+
+
+def _traded_since(path: str, since: datetime) -> bool:
+    """Whether logs/trades.csv has a live, successful BUY or SELL at or after `since`."""
+    if not os.path.exists(path):
+        return False
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("mode") != "LIVE" or row.get("side") not in ("BUY", "SELL") or row.get("status") != "ok":
+                continue
+            try:
+                if datetime.fromisoformat(row["time"]) >= since:
+                    return True
+            except (KeyError, ValueError):
+                continue
+    return False
+
+
+def _compliance_trade(client, acc, args, alerter) -> None:
+    """Rules Sec. 4(4): a team that makes no BTC or ETH buy or sell in the final round keeps its rank but
+    loses its diploma and prize. When the plan has not traded by then, buy a token $20 of ETH."""
+    from tradem.executor import Order, min_rate
+    price = acc.prices["ETH"]
+    order = Order("BUY", "ETH", COMPLIANCE_USD, COMPLIANCE_USD, min_rate("BUY", price))
+    _executor(client, acc, args, alerter).execute([order])
+    msg = (f"Rules check: no trade yet in this round, so the bot bought ${COMPLIANCE_USD:.0f} of ETH "
+           f"(every team needs at least one buy or sell in the final round to keep its prize).")
+    print(f"  {msg}")
+    alerter.send(msg)
+
+
 def cmd_watch_bellman(args) -> None:
     """Bellman controller: re-solve the plan every hour from the live field, act on it every minute."""
     from tradem import bellman, chase
@@ -1133,6 +1172,7 @@ def cmd_watch_bellman(args) -> None:
     last_shown, last_print, pause_until, last_switch = None, 0.0, 0.0, None
     last_cycle = time.time()
     held = None             # the position the bot last moved to (a short drifts as ETH moves)
+    complied: dict = {}     # round start -> True once we have a trade in that round (rules Sec. 4(4))
     loan_alerts: dict = {}  # loan id -> coins added by the platform that we already reported
     guards = _LoopGuards(args, alerter)
     gap_state: dict = {}    # value check: the last leaderboard time and the sign of the last gap
@@ -1159,6 +1199,15 @@ def cmd_watch_bellman(args) -> None:
                 print(f"  The {name} round is next: now playing for the top {k}.")
                 alerter.send(f"Moved on to the {name} round (top {k}).")
             round_over = now > rnd["end"] or quiet
+            key = rnd["start"].isoformat()
+            if args.auto and args.live and not round_over and not complied.get(key) \
+                    and now >= rnd["start"] + timedelta(hours=COMPLIANCE_AFTER_H):
+                if _traded_since(os.path.join(LOG_DIR, "trades.csv"), rnd["start"]):
+                    complied[key] = True
+                else:
+                    _compliance_trade(client, acc, args, alerter)
+                    complied[key] = True
+                    acc = _account(client)
             if not round_over and (plan is None or time.time() - plan_t0 >= args.replan * 60):
                 plan, p_best, rank, n_teams = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args,
                                                              held=held)
@@ -1178,7 +1227,7 @@ def cmd_watch_bellman(args) -> None:
                 here = bellman.position_index(eth_exposure, plan.exposures, held=held)
                 if here == plan.from_pos:
                     p_here = float(chances[here])
-                    best = int(np.argmax(chances))
+                    best = _best_position(chances, plan.exposures, here)
                     if best != here:
                         gain = (chances[best] - chances[here]) * 100
                         reason = (f"holding {bellman.position_name(plan.exposures[here])}: "
