@@ -10,6 +10,7 @@ finishing on top.
 ![Tests](https://img.shields.io/badge/tests-280%20passing-2ea44f)
 ![Dependencies](https://img.shields.io/badge/dependencies-numpy%20%7C%20requests-informational)
 ![Result](https://img.shields.io/badge/Trade%27M%202026-11th%20of%2067-8a2be2)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 | | |
 |---|---|
@@ -187,4 +188,4 @@ organisers and used neither.
 
 Built for Trade'M 2026, a student crypto trading competition run by COMMON Polska with the
 University of Warsaw and IBM Poland. This is an educational project traded with virtual money;
-nothing here is financial advice.
+nothing here is financial advice. Released under the [MIT License](LICENSE).
