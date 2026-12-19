@@ -7,6 +7,7 @@ finals, top 3 win).
 
 - **[docs/STRATEGY.md](docs/STRATEGY.md):** how we win, including the downtrend playbook. Read first.
 - **[docs/RESEARCH.md](docs/RESEARCH.md):** the evidence: 4 years of data, signal tests, tournament backtest.
+- **[docs/LESSONS.md](docs/LESSONS.md):** what we learned from Trade'M 2026 (11th of about 67 in the final).
 
 ## What it does
 
