@@ -1,12 +1,13 @@
 [project]
 name = "monte-carlo-casino"
 version = "0.1.0"
-description = "Tools for the trade'm 2026 crypto trading competition"
+description = "Tournament-optimal crypto trading bot (a Bellman controller) for the Trade'M 2026 student competition"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.31", "numpy>=1.26"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+charts = ["matplotlib>=3.8"]   # docs/img/make_charts.py only
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

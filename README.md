@@ -1,190 +1,190 @@
 # Monte Carlo Casino
 
-Our bot for **Trade'M 2026**, the student crypto trading competition run by COMMON Polska, the
-University of Warsaw and IBM Poland. Every team gets $1,000,000 of virtual USD, can trade only
-BTC and ETH, and is ranked by portfolio value at the end of each 5-day round (top 20 go to the
-finals, top 3 win).
+**A tournament-optimal crypto trading bot, built by team Monte Carlo Casino for the Trade'M 2026
+student competition.**
+It does not try to predict the market. It solves the competition itself: a dynamic-programming
+controller that reads the live leaderboard and holds whichever position gives the best chance of
+finishing on top.
 
-- **[docs/STRATEGY.md](docs/STRATEGY.md):** how we win, including the downtrend playbook. Read first.
-- **[docs/RESEARCH.md](docs/RESEARCH.md):** the evidence: 4 years of data, signal tests, tournament backtest.
-- **[docs/LESSONS.md](docs/LESSONS.md):** what we learned from Trade'M 2026 (11th of about 67 in the final).
+![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-280%20passing-2ea44f)
+![Dependencies](https://img.shields.io/badge/dependencies-numpy%20%7C%20requests-informational)
+![Result](https://img.shields.io/badge/Trade%27M%202026-11th%20of%2067-8a2be2)
 
-## What it does
-
-| Part | What it does |
+| | |
 |---|---|
-| `tradem/bellman.py` | **The Bellman controller** that `watch` runs by default: dynamic programming over (hour, our value, ETH move, position) for the best chance of the top K, re-planned every hour from the live field (see STRATEGY.md). |
-| `tradem/volatility.py` | Hour-by-hour volatility forecast (HAR model, time-of-day profile, fat tails) that the controller plans with. |
-| `tradem/chase.py`, `tradem/lockin.py` | The simpler chase-and-lock strategy (`watch --strategy lockin`). |
-| `tradem/tournament.py` | **Monte Carlo rank optimizer.** Simulates 20,000 paths to the end of the round and picks the position with the best chance of finishing in the top K, after fees, loan costs and event volatility. |
-| `tradem/exposure.py` | Estimates every team's BTC/ETH position, how often it trades, and whether it is idle, from the leaderboard history. |
-| `tradem/signals.py` | Trend view calibrated on 4 years of hourly data (small on purpose, see RESEARCH.md). |
-| `tradem/events.py` | FOMC / CPI calendar with measured extra volatility. |
-| `tradem/shorts.py` | Short selling through loans: open, cover, and the midnight guard. |
-| `tradem/autopilot.py` | The decision rules `watch` follows (tested on their own). |
-| `tradem/backtest.py` | Replays 285 historical rounds against a simulated field (`backtest` for the optimizer, `league` for the controller vs chase-and-lock). |
-| `tradem/executor.py` | Turns target weights into trades: dry run by default, price guard, order splitting, kill switch, daily budget. |
-| `tradem/execution.py` | Price guard: waits out the platform's price spikes before each trade, reads real fill prices. |
-| `tradem/client.py` | API client for the live platform (same routes as its web app). |
-| `tradem/alerts.py` | Discord alerts. |
-| `bot.py` | The command line tool. |
+| **The game** | 5-day rounds, $1,000,000 of virtual USD, only BTC and ETH, shorts through coin loans, ranked only by final portfolio value against about 67 teams. |
+| **The insight** | No short-horizon price signal survived out of sample (451 hypotheses tested), so the edge has to come from the tournament: maximise the chance of a top rank, not the expected profit. |
+| **The engine** | A Bellman controller: backward induction over (hour, our value, ETH move, position), where the bar to beat is simulated from every rival's estimated position on the live leaderboard. |
+| **The evidence** | On 285 historical rounds against simulated fields: chance of qualifying 61% to 71%, chance of a podium 37% to 49%, against the best simpler strategy. |
+| **The result** | 11th of about 67 teams in the final (Dec 14-18, 2026). |
 
-## Setup
+## How it works
 
-Python 3.10 or newer.
-
-**Windows (PowerShell):** run each line on its own (PowerShell 5 does not understand `&&`).
-
-```
-git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
-cd Monte-Carlo-Casino
-pip install -r requirements.txt
-copy .env.example .env
-python -m pytest
+```mermaid
+flowchart LR
+    API[Trade'M platform<br/>wallets, loans, trades] --> ACC[Account and<br/>measured costs]
+    LB[Leaderboard<br/>every 10 min] --> FIELD[Field estimator<br/>rival exposures, loans, idle teams]
+    MKT[Coinbase / Kraken<br/>prices] --> VOL[Volatility forecast<br/>HAR, time of day, events]
+    FIELD --> CUT[Monte Carlo cutoff<br/>K-th best final value<br/>given the ETH move]
+    VOL --> CUT
+    CUT --> DP[Bellman controller<br/>backward induction]
+    VOL --> DP
+    ACC --> DP
+    DP --> EXEC[Execution<br/>price guard, chunking,<br/>loans, nightly roll]
+    EXEC --> API
+    EXEC -.-> OPS[Safety guards and<br/>Discord status]
 ```
 
-**Mac / Linux:**
+Every 15 minutes the bot rebuilds its picture of the field and solves a plan for the rest of the
+round (about 5 seconds for 150 hours, in plain numpy). Every minute it looks up the action for the
+state it is in and trades if the plan says so.
+
+### The Bellman controller
+
+The state is the hour $t$, our log value $v$, ETH's log move since the solve $m$, and the
+position held $j$, an ETH weight from the menu $\{-0.97, -0.5, 0, 0.5, 1\}$ (negative means a short
+with a coin loan). Working backwards from the end of the round:
+
+```math
+U_t(v, m, j) = \max_{j'} \; \mathbb{E}\Big[\, U_{t+1}\big(v + \log(1 - c_{j \to j'}) + \log(1 + e_{j'}\,(e^{\Delta m} - 1)) - r_t(j'),\; m + \Delta m,\; j'\big) \Big]
+```
+
+```math
+U_T(v, m, j) = \Pr\big(C_T < e^{\,v - \kappa_j} \;\big|\; m_T = m\big)
+```
+
+- $c_{j \to j'}$ is the cost of switching: 0.1% of the weight traded, plus the 0.2% loan fee for a new short.
+- $r_t(j')$ is the nightly roll of a short (closed before the platform's interest job, reopened after it).
+- $\kappa_j$ is the cost of buying back a short at the end.
+- $\Delta m$ is an hourly ETH move from a Student-t with 3 degrees of freedom, scaled by the hour's volatility forecast and tilted to a martingale (no view on direction).
+- $C_T$ is the K-th best final value among the rivals. It is simulated from each team's estimated BTC/ETH exposure and how often it trades, conditioned on the ETH move, so the controller knows where the bar will be if ETH rises or falls.
+
+Nobody told it how to play, but the solution behaves like a seasoned contestant:
+
+- **Against an idle field** (teams sitting at $1M), it takes a cheap position until it is safely above the wall, then sits in cash: the classic lock-in.
+- **When the leaders are long**, it goes against them (cash or short), and once ahead it copies the cutoff team's exposure so a market move cannot take the lead away.
+- **When far behind late**, it takes the boldest position; **when safely ahead**, it shrinks risk.
+
+Simulating the policy on random paths reproduces the win rate the plan predicts (93.5% predicted
+vs 92.4% simulated against an idle field, 82.9% vs 84.2% against a long field).
+
+## Evidence
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/backtest-dark.svg">
+  <img alt="Dumbbell chart: in four simulated fields the Bellman controller beats the best chase-and-lock variant, both for qualifying from the elimination and for reaching the podium in the final." src="docs/img/backtest-light.svg">
+</picture>
+
+Each round replays real BTC and ETH prices from 2022 to 2026 against a simulated field of student
+strategies (idle teams, buy and hold, trend followers, dip buyers, gamblers, shorters). Ties count
+against us and every short pays its nightly roll. The same numbers as a table:
+
+| Field | Qualify (top 20 of 60): best chase | Bellman | Podium (top 3 of 20): best chase | Bellman |
+|---|---|---|---|---|
+| Idle | 89.5% | **91.6%** | 49.1% | **57.9%** |
+| Default | 50.9% | **62.5%** | 37.9% | **48.4%** |
+| Competitive | 50.2% | **64.2%** | 37.5% | **45.6%** |
+| Shorting | 54.7% | **64.6%** | 25.3% | **42.8%** |
+
+The caveat that mattered most in the end: the simulated rivals were milder than the real ones. In
+the elimination the real podium made 10% to 16% in five days while ETH went nowhere, about four
+times the bar the simulated fields set (see [Lessons](docs/LESSONS.md)).
+
+## Research highlights
+
+- **No short-horizon edge.** 451 hypotheses at 10 minutes to 48 hours (large-move reversal,
+  time of day, weekends, the ETH/BTC ratio, volatility regimes, breakouts, lead-lag), on 4 years of
+  hourly and a year of 5-minute data. None survived multiple-testing correction or out-of-sample
+  checks after costs.
+- **Volatility is predictable.** A log-HAR model with a leverage term beat every EWMA out of
+  sample in 12 of 12 walk-forward folds. Hourly volatility runs 1.4 to 1.8 times the average at the
+  US open and about 0.7 times on weekends, and standardized moves fit a Student-t with about 2.9
+  degrees of freedom. All of it feeds the controller ([`tradem/volatility.py`](tradem/volatility.py)).
+- **The platform, measured.** A 0.1% spread per trade, a 0.2% loan fee, 1% loan interest charged
+  by a nightly job at 00:00 UTC, valuations at the Coinbase price about 60 seconds after each stamp
+  times 0.999, and a leaderboard that ignores open loans. The app's own texts said 0.25% and 10%.
+- **Tournament theory.** Browne's goal-reaching problem, capped bold play and contest theory
+  (Gaba, Tsetlin and Winkler; Seel and Strack; Basak and Makarov) all point the same way: when 1
+  team in 67 wins, raise variance and lower correlation with the leaders while behind, and copy
+  them once ahead. The controller does this by construction.
+
+Full write-ups: [docs/RESEARCH.md](docs/RESEARCH.md) (methods and numbers) and
+[docs/STRATEGY.md](docs/STRATEGY.md) (how the bot plays).
+
+## Engineering
+
+- **280 offline tests** against a fake platform that answers like the real one: trade planning,
+  shorts and the nightly roll, exposure estimation and loan correction, the solver, the live
+  decision rules, safety guards and the backtest harness.
+- **Safe by default.** Dry run unless `--live`, a `STOP` file kill switch, a price guard that
+  compares every order with Coinbase (Kraken as backup) and waits out the platform's price spikes,
+  order splitting, and a daily trade budget.
+- **Built to run unattended for a week.** Auto-restart scripts, a lock against two live copies,
+  guards for repeated errors and runaway trading, a check of our value against the platform's,
+  detection of a frozen loop, an automatic move from the elimination to the final, and a Discord
+  status every 4 hours.
+- **Rules as code.** The competition requires at least one trade in the final to keep a prize, so
+  the bot makes a token trade if its plan has not traded three hours into a round.
+- **Minimal stack.** Python with `numpy` and `requests`; the dynamic program, the Monte Carlo
+  field model and the volatility forecaster are written from scratch.
+
+## Repository
+
+```text
+bot.py                  command line: status, field, advise, watch, league, selftest, ...
+tradem/
+  bellman.py            the Bellman controller and its live decision rules
+  tournament.py         Monte Carlo field simulation and rank optimizer
+  exposure.py           rival exposures and open loans from the leaderboard history
+  volatility.py         HAR volatility forecast with time-of-day profile and fat tails
+  backtest.py           historical rounds against simulated fields (the "league")
+  shorts.py             loans: open, buy back, repay, nightly roll timing
+  execution.py          price guard, fills, retries
+  executor.py           orders from target weights, chunking, budget, kill switch
+  guards.py             unattended-running guards
+  client.py, engine.py  platform API client and account / field assembly
+tests/                  280 tests, offline
+docs/                   strategy, research, lessons, operations manual, charts
+analizy_api/            platform and API notes (in Polish)
+analizy_finalu/         finals experiments and data (in Polish)
+```
+
+## Try it
 
 ```bash
 git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
 cd Monte-Carlo-Casino
-python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
-python -m pytest
+python -m pytest                 # 280 tests, offline
+python bot.py demo               # a fake 30-team leaderboard on live prices: estimates and advice
+python bot.py league             # the controller vs simpler strategies on 285 historical rounds
 ```
 
-Then put your trade'm login in `.env`. Never commit `.env`: it holds your password.
-If `python` opens the Microsoft Store on Windows, use `py` instead.
+Running it against the platform (login, commands, safety, running 24/7) is covered in the
+[operations manual](docs/OPERATIONS.md).
 
-## Commands
+## Results and lessons
 
-No login needed (try these now):
+We finished **11th of about 67 teams** in the final. The elimination round was cancelled, so
+every registered team played the final. The six lessons we took away, each with the numbers
+behind it, are in [docs/LESSONS.md](docs/LESSONS.md). In short: measure the platform instead of
+trusting its texts, test the edge cases before going live, treat the leaderboard as a measurement,
+get the rules in writing, calibrate the simulated rivals on real data, and treat operations as
+seriously as the model.
 
-| Command | What it does |
-|---|---|
-| `python bot.py signal` | Trend, volatility, expected moves, upcoming events, time to the next loan interest charge. |
-| `python bot.py demo` | Fake leaderboard of 30 teams on real prices: estimated vs true positions, then advice. |
-| `python bot.py backtest` | Replays 4 years of 5-day rounds against a simulated field. Add `--round final` for top 3 of 20. |
-| `python bot.py league` | The Bellman controller vs chase-and-lock vs cash on the same 285 rounds. `--field idle/default/competitive/shorting`, `--round final`. Takes several minutes. |
+**Fair play.** We found that the live leaderboard ignored open loans and that the platform
+accepted a second loan despite its one-loan rule. We reported the leaderboard issue to the
+organisers and used neither.
 
-With your login:
+## Team
 
-| Command | What it does |
-|---|---|
-| `python bot.py selftest` | Checks login, wallets, prices, leaderboard, loans and the leaderboard recorder. `--live` adds two $1,000 BTC round trips that measure the real cost per trade; `--live --short` also tests a $20 short. Run this first. |
-| `python bot.py discover` | Signs in and saves the raw API answers to `logs/discover.json`. |
-| `python bot.py status` | Holdings, value, exposure, open short, rank, the team at the cutoff. |
-| `python bot.py field` | Every team's estimated position, trade count, and whether it is idle. |
-| `python bot.py advise` | Every candidate position with its chance of the top K. |
-| `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
-| `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
-| `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs the **Bellman controller**: every hour it re-plans from the live leaderboard (prints the chance of the top K for each position: short, half short, cash, half long, long), every minute it acts on the plan. Closes shorts before midnight, moves on from the elimination to the finals by itself. Records the full leaderboard, sends Discord alerts. It plays for the top 20 in the elimination (to qualify) and for 1st place in the finals; it re-plans every 15 minutes (`--replan`). `--loan-correction off` reads other teams' leaderboard values as shown instead of subtracting their open loans. With Discord set up it posts a status (value, position, chance, rank, time left) every 4 hours (`--status-every`, 0 for none). `--strategy lockin` runs the simpler chase-and-lock (`--direction`, `--target`), `--strategy optimizer` the Monte Carlo optimizer. |
-| `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
-| `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
-| `python bot.py watch --auto --live` | Also trades. |
+**Monte Carlo Casino**
 
-Options for `advise`, `watch` and `demo`:
+- Milan Kalajdzić
+- Iwo Wiszejko
+- Filip Banaś
 
-- `--round final` targets the top 3 instead of the top 20.
-- `--allow-short` adds shorts (50% and 100%, BTC or ETH) to the menu.
-- `--view-btc -0.03` overrides the trend view with your own expected move. `--no-signal` turns it off.
-- `--no-events` ignores FOMC / CPI. `--hours-left 5` overrides the time left.
-
-## Keep the recorder running
-
-The platform's own leaderboard history only contains the top 5 teams. The bot saves the full
-leaderboard (all teams) after every 10-minute valuation, to `logs/ranking_history.jsonl`, while
-`watch` or `record` runs. The position estimator can only see teams for the time it was recorded,
-so start `watch` (or `record`) before the round begins and keep it running on one machine.
-
-## Safety
-
-- **Dry run by default.** Nothing is sent without `--live`, and `--live` asks you to type YES
-  (skip with `--yes`, which `watch` does not need).
-- **Kill switch:** a file named `STOP` in the repo folder blocks every trade. Windows:
-  `New-Item STOP` (remove with `Remove-Item STOP`). Mac/Linux: `touch STOP`.
-- **Night guard:** the platform's loan jobs run in UTC: payments at 23:50 UTC and 1% interest on
-  the loan at 00:00 UTC (00:50 and 01:00 Polish time in winter). With `--auto`, `watch` closes any
-  short 20 minutes before 23:50 UTC (00:30 Polish time) and reopens it after the jobs if the plan
-  still wants it; on a round's last night it keeps the short through the 23:50 valuation and closes
-  it at 23:52 Polish time. Without `--auto`, it sends a Discord warning.
-- **Loans on the leaderboard:** the live leaderboard does not subtract open loans; the organizers
-  confirmed the final ranking does. The bot subtracts other teams' loans when it reads the field,
-  keeps a short through the last 23:50 valuation, closes it at 23:52 (before the midnight interest),
-  and stays quiet around round starts and ends.
-- **Daily budget:** at most 12 live trades a day unless you pass `--max-trades`.
-- **Price guard:** the platform ignores the price limit we send, and its price sometimes jumps
-  about 1% above the real market for a few seconds. Before every trade (and every $100k chunk of
-  a big one) the bot compares the platform's price with Coinbase and waits, up to 3 minutes, until
-  it is within 0.3%. After each fill it compares the fill with Coinbase and warns about bad fills.
-  Options: `--max-dev 0.003`, `--chunk 100000`, `--no-guard`, `--block-without-price` (hold an order
-  when neither Coinbase nor Kraken gives a price; by default it is sent and reported).
-- **Guards for unattended days** (`tradem/guards.py`, `--guards observe|enforce` or `TRADEM_GUARDS`):
-  the same error in 3 separate attempts within 30 minutes, a trade that loses over 1% of our value
-  beyond its cost (3% at once or twice a day), 5 changes of position in 2 hours, more than 5 live
-  starts an hour, a second live copy in the same folder, and a platform quote whose last trade is
-  over 2 minutes old. **observe** (the default) only writes them to `logs/guards.jsonl`, prints them
-  and sends one Discord alert. **enforce** holds back new risk (a bigger position or a flip long <->
-  short) for 1-2 hours, while reducing and closing stay allowed; a second copy exits; a frozen quote
-  is waited out like a spike. Read `logs/guards.jsonl` before switching to enforce.
-- **Value check:** at every re-plan the bot compares its own value with the platform's (our
-  leaderboard row minus our open loan) and alerts when they differ by over 1% twice in a row
-  (`logs/value_gap.jsonl`).
-- **Finals start:** the bot works out from the recorded leaderboard whether the accounts were reset
-  to $1M when the finals started (`logs/round_start.jsonl`, a Discord message). If not, it follows
-  rivals' loans from the start of the elimination. Override with `TRADEM_ROUND_RESET=yes|no`. It needs
-  the recorded leaderboard (`logs/ranking_history.jsonl`) from before the start.
-- **Off by default, not yet tried live:** `--exact-buyback` (cover a short by buying exactly the
-  coins owed) and `--venue-wait 15` (wait up to 15 s for a print from a cheaper exchange: the
-  platform's price is the last trade on any of 4 exchanges, one about 0.09% dearer).
-- **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids
-  and are git-ignored.
-
-## Discord alerts
-
-In your Discord server: Server Settings, Integrations, Webhooks, New Webhook, copy the URL, and
-put it in `.env` as `DISCORD_WEBHOOK_URL=...`. `watch` then posts when the best position
-changes, when we cross the cutoff, every trade, short warnings near midnight, and errors.
-
-## Running it 24/7
-
-Each round runs 120 hours straight, so the bot must not stop.
-
-**Auto-restart:** these scripts restart the bot 30 seconds after it stops (crash, network drop):
-
-- Windows: `scripts\run_forever.bat` (or `powershell -ExecutionPolicy Bypass -File scripts\run_forever.ps1`)
-- Linux server (inside tmux): `./scripts/run_forever.sh`
-
-All three run `watch --auto --live` (the Bellman controller) unless you pass other arguments, which
-go to `bot.py` unchanged: `scripts\run_forever.bat watch --auto --live --sticky 0`. Check the
-"starting:" line, and that the bot does not print "ADVICE ONLY". Leave it
-running: it plays practice until the elimination starts, goes quiet for the half hour before each
-round starts and the hour after each round ends, and moves on to the finals by itself.
-
-**Windows must not sleep:** Settings, System, Power, set "When plugged in, put my device to sleep
-after" to Never, keep the laptop plugged in, and set closing the lid to "Do nothing" (or keep it
-open). A small cloud server is safer than a laptop: the same `run_forever.sh` works there.
-
-**Do not click inside the bot's PowerShell window.** Clicking (or selecting text to copy) puts it
-in "Select" mode (the title bar says so), which **pauses the bot** until you press Esc. A pause
-over 23:40 would leave a short open at midnight. Turn it off: right-click the title bar,
-Properties (and Defaults), untick "QuickEdit Mode". The bot prints a warning when it was paused.
-
-Only run the bot on **one** machine at a time, or two copies will trade against each other.
-
-## Assumptions to confirm on Discord
-
-Measured in the elimination (Dec 7-11): trades cost 0.1% each way vs the market, the loan fee is
-0.2%, interest is 1% of the loan at 00:00 UTC (the app says 0.05% a day, its admin panel 10%), and
-the leaderboard values coins at Coinbase about 60 s after each stamp, times 0.999. Still to confirm
-with the organizers: whether the final ranking subtracts debt and at what price, which stamp is
-final, how ties are ranked, and whether the accounts are reset for the finals. Notes:
-`USPRAWNIENIA.md` and `analizy_api/` (in Polish).
-
-## Tests
-
-`python -m pytest` runs 275 tests offline: login and retries, trade planning, shorts and the
-night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
-signals, events, alerts, the safety guards and the backtest.
+Built for Trade'M 2026, a student crypto trading competition run by COMMON Polska with the
+University of Warsaw and IBM Poland. This is an educational project traded with virtual money;
+nothing here is financial advice.
