@@ -154,8 +154,8 @@ analizy_finalu/         finals experiments and data (in Polish)
 ## Try it
 
 ```bash
-git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
-cd Monte-Carlo-Casino
+git clone https://github.com/MilanKalajdzic/Trade-m-2026
+cd Trade-m-2026
 pip install -r requirements.txt
 python -m pytest                 # 280 tests, offline
 python bot.py demo               # a fake 30-team leaderboard on live prices: estimates and advice

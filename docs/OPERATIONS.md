@@ -11,8 +11,8 @@ Python 3.10 or newer.
 **Windows (PowerShell):** run each line on its own (PowerShell 5 does not understand `&&`).
 
 ```
-git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
-cd Monte-Carlo-Casino
+git clone https://github.com/MilanKalajdzic/Trade-m-2026
+cd Trade-m-2026
 pip install -r requirements.txt
 copy .env.example .env
 python -m pytest
@@ -21,8 +21,8 @@ python -m pytest
 **Mac / Linux:**
 
 ```bash
-git clone https://github.com/MilanKalajdzic/Monte-Carlo-Casino
-cd Monte-Carlo-Casino
+git clone https://github.com/MilanKalajdzic/Trade-m-2026
+cd Trade-m-2026
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
