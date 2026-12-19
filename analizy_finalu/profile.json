@@ -1,6 +1,6 @@
 [
  {
-  "name": "TrenchGoys",
+  "name": "Team 01",
   "b_btc": -0.12694124093186485,
   "b_eth": -0.090551202947577,
   "idio_ratio2": 0.7591286044291999,
@@ -13,7 +13,7 @@
   "max_hour_move": 0.028678734219568014
  },
  {
-  "name": "GBAH",
+  "name": "Team 02",
   "b_btc": 0.1736303851443609,
   "b_eth": -0.09856995113526369,
   "idio_ratio2": 0.5358307508113248,
@@ -26,7 +26,7 @@
   "max_hour_move": 0.01770427499793925
  },
  {
-  "name": "młode kwantyfikatory",
+  "name": "Team 03",
   "b_btc": 0.40396797969195025,
   "b_eth": -0.24866699348083623,
   "idio_ratio2": 0.6542310778243016,
@@ -39,7 +39,7 @@
   "max_hour_move": 0.01630894612237732
  },
  {
-  "name": "Giełda ziemniaczana",
+  "name": "Team 04",
   "b_btc": -0.0021698002877146884,
   "b_eth": 0.08717036683610903,
   "idio_ratio2": 0.02928050381743913,
@@ -52,7 +52,7 @@
   "max_hour_move": 0.0023875708035472343
  },
  {
-  "name": "The Monte Carlo Cartel",
+  "name": "Team 05",
   "b_btc": 0.44858401138083076,
   "b_eth": -0.07437378594493979,
   "idio_ratio2": 0.9577078518258393,
@@ -65,7 +65,7 @@
   "max_hour_move": 0.05301806498845174
  },
  {
-  "name": "TungTungSahur's Investment Fund",
+  "name": "Team 06",
   "b_btc": 0.07149805889804701,
   "b_eth": 0.22111111524196161,
   "idio_ratio2": 1.049966574541376,
@@ -78,7 +78,7 @@
   "max_hour_move": 0.029361623378054702
  },
  {
-  "name": "FC Bezrobocie Quant",
+  "name": "Team 07",
   "b_btc": -0.14766847484973256,
   "b_eth": 0.5937059116805613,
   "idio_ratio2": 0.6311460292669533,
@@ -91,7 +91,7 @@
   "max_hour_move": 0.026315771317774406
  },
  {
-  "name": "Ballantines Asset Management",
+  "name": "Team 08",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -104,7 +104,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Overfitters",
+  "name": "Team 09",
   "b_btc": 0.40924941263878245,
   "b_eth": -0.3706937176516107,
   "idio_ratio2": 0.843899575077739,
@@ -117,7 +117,7 @@
   "max_hour_move": 0.03202160541373189
  },
  {
-  "name": "Villagers Fund",
+  "name": "Team 10",
   "b_btc": 0.18845874677250118,
   "b_eth": 0.3545699033725414,
   "idio_ratio2": 0.4345071863975276,
@@ -130,7 +130,7 @@
   "max_hour_move": 0.017215215746565704
  },
  {
-  "name": "acc2",
+  "name": "Team 11",
   "b_btc": 0.009108863068697627,
   "b_eth": -0.013873343464438734,
   "idio_ratio2": 0.1222000252137962,
@@ -143,7 +143,7 @@
   "max_hour_move": 0.008350665724135453
  },
  {
-  "name": "MDR Capital",
+  "name": "Team 12",
   "b_btc": -0.05005112496848068,
   "b_eth": 0.8519600736453399,
   "idio_ratio2": 0.9294806015731278,
@@ -156,7 +156,7 @@
   "max_hour_move": 0.047462197124513494
  },
  {
-  "name": "MPH Capital",
+  "name": "Team 13",
   "b_btc": 0.18472095550443596,
   "b_eth": 0.11065515891629399,
   "idio_ratio2": 0.39190984838283216,
@@ -169,7 +169,7 @@
   "max_hour_move": 0.019732973387217356
  },
  {
-  "name": "Załoga G",
+  "name": "Team 14",
   "b_btc": 0.1486940132098513,
   "b_eth": -0.002369586349279375,
   "idio_ratio2": 0.4479632270760705,
@@ -182,7 +182,7 @@
   "max_hour_move": 0.011233892502437115
  },
  {
-  "name": "Kerem",
+  "name": "Team 15",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -195,7 +195,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "BajoJajo",
+  "name": "Team 16",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -208,7 +208,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Pieniądze z komunii",
+  "name": "Team 17",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -221,7 +221,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "mytestaccount",
+  "name": "Team 18",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -234,7 +234,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "mimuw securities ltd",
+  "name": "Team 19",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -247,7 +247,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "żona czy pies?",
+  "name": "Team 20",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -260,7 +260,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "QuantumZipBomb",
+  "name": "Team 21",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -273,7 +273,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Warsaw-Lublin Tradex Fund",
+  "name": "Team 22",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -286,7 +286,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "MMK capital",
+  "name": "Team 23",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -299,7 +299,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Pieniądze i Samochody",
+  "name": "Team 24",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -312,7 +312,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Night Owl Capital",
+  "name": "Team 25",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -325,7 +325,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Warsaw Quant Fund",
+  "name": "Team 26",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -338,7 +338,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Reder",
+  "name": "Team 27",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -351,7 +351,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Grudzien",
+  "name": "Team 28",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -364,7 +364,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "account_1",
+  "name": "Team 29",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -377,7 +377,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "CLUTCH fund",
+  "name": "Team 30",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -390,7 +390,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Michał Pcian",
+  "name": "Team 31",
   "b_btc": 0.0,
   "b_eth": 0.0,
   "idio_ratio2": 0.0,
@@ -403,7 +403,7 @@
   "max_hour_move": 0.0
  },
  {
-  "name": "Free Market Union 1",
+  "name": "Team 32",
   "b_btc": 0.01516545784991088,
   "b_eth": 0.010781737705843581,
   "idio_ratio2": 0.010737403455080136,
@@ -416,7 +416,7 @@
   "max_hour_move": 0.0006194315124705696
  },
  {
-  "name": "Apennino Bike Tour",
+  "name": "Team 33",
   "b_btc": 0.0852033739295048,
   "b_eth": 0.2084600967609793,
   "idio_ratio2": 0.17815269478409534,
@@ -429,7 +429,7 @@
   "max_hour_move": 0.009452698690198602
  },
  {
-  "name": "MB QA Tester",
+  "name": "Team 34",
   "b_btc": 1.0163786136241415e-05,
   "b_eth": -1.4070072886960032e-07,
   "idio_ratio2": 2.882559447250429e-06,
@@ -442,7 +442,7 @@
   "max_hour_move": 2.4247049701386914e-07
  },
  {
-  "name": "Quant Fund",
+  "name": "Team 35",
   "b_btc": -0.008358672186123756,
   "b_eth": 0.012670630522778847,
   "idio_ratio2": 0.03045506019429529,
@@ -455,7 +455,7 @@
   "max_hour_move": 0.0013404291496055265
  },
  {
-  "name": "T=M",
+  "name": "Team 36",
   "b_btc": 0.4910435775453671,
   "b_eth": -0.5014244651622993,
   "idio_ratio2": 0.8375593803123481,
@@ -468,7 +468,7 @@
   "max_hour_move": 0.01822310158291529
  },
  {
-  "name": "-EV",
+  "name": "Team 37",
   "b_btc": 0.054695625947527686,
   "b_eth": 0.023328507975023737,
   "idio_ratio2": 0.14886869613088113,
@@ -481,7 +481,7 @@
   "max_hour_move": 0.007533501147124255
  },
  {
-  "name": "KNFO1",
+  "name": "Team 38",
   "b_btc": 0.030431306992668748,
   "b_eth": -0.10608645467158614,
   "idio_ratio2": 0.07003549748967076,
@@ -494,7 +494,7 @@
   "max_hour_move": 0.0028904220646897016
  },
  {
-  "name": "Tader",
+  "name": "Team 39",
   "b_btc": 0.0385938068584578,
   "b_eth": 0.00948481697243567,
   "idio_ratio2": 0.1040875441486662,
@@ -507,7 +507,7 @@
   "max_hour_move": 0.0042386887731851175
  },
  {
-  "name": "Challenge",
+  "name": "Team 40",
   "b_btc": 0.3838982312722841,
   "b_eth": 0.5574106535525887,
   "idio_ratio2": 0.2569352514570336,
@@ -533,7 +533,7 @@
   "max_hour_move": 0.02086824567698997
  },
  {
-  "name": "CPI",
+  "name": "Team 41",
   "b_btc": 0.04911806031250986,
   "b_eth": 0.0017551636186895789,
   "idio_ratio2": 0.04562575220466055,
@@ -546,7 +546,7 @@
   "max_hour_move": 0.002536711651876189
  },
  {
-  "name": "Pieniądze i Samochody",
+  "name": "Team 24",
   "b_btc": 0.2759137284760968,
   "b_eth": 0.013340887040952225,
   "idio_ratio2": 0.15588677768595396,
@@ -559,7 +559,7 @@
   "max_hour_move": 0.00922576026630928
  },
  {
-  "name": "FMU",
+  "name": "Team 42",
   "b_btc": 0.5751108828569703,
   "b_eth": 0.17347413048250687,
   "idio_ratio2": 0.1880226990677004,
@@ -572,7 +572,7 @@
   "max_hour_move": 0.016020400305816196
  },
  {
-  "name": "IZierkiewicz",
+  "name": "Team 43",
   "b_btc": 0.18834186464205976,
   "b_eth": 0.07873637700353771,
   "idio_ratio2": 0.4020473226993904,
@@ -585,7 +585,7 @@
   "max_hour_move": 0.01757007266545152
  },
  {
-  "name": "BroWNEan Motion",
+  "name": "Team 44",
   "b_btc": 0.17263320682603678,
   "b_eth": -0.08289934735548261,
   "idio_ratio2": 0.2781824597724615,
@@ -598,7 +598,7 @@
   "max_hour_move": 0.02097691514860145
  },
  {
-  "name": "FCKBTCQuantFund",
+  "name": "Team 45",
   "b_btc": 0.9540453295325354,
   "b_eth": 0.008533764304948713,
   "idio_ratio2": 0.22549314341442409,
@@ -611,7 +611,7 @@
   "max_hour_move": 0.02290637308985488
  },
  {
-  "name": "SKN Finansistów",
+  "name": "Team 46",
   "b_btc": 0.008259049024775303,
   "b_eth": 0.39538297408184564,
   "idio_ratio2": 0.23079912570049652,
@@ -624,7 +624,7 @@
   "max_hour_move": 0.013999434332205851
  },
  {
-  "name": "tryw",
+  "name": "Team 47",
   "b_btc": 0.19680787249484613,
   "b_eth": -0.01528009808198601,
   "idio_ratio2": 0.3512633564463248,
@@ -637,7 +637,7 @@
   "max_hour_move": 0.013992566507745607
  },
  {
-  "name": "WislaKrakow",
+  "name": "Team 48",
   "b_btc": 1.1586224125835343,
   "b_eth": -0.25040615342399547,
   "idio_ratio2": 0.3140638948551497,
@@ -650,7 +650,7 @@
   "max_hour_move": 0.023951445314541076
  },
  {
-  "name": "' ; DROP TABLE wallets; --",
+  "name": "Team 49",
   "b_btc": 0.24078073388753557,
   "b_eth": 0.013930201384589147,
   "idio_ratio2": 0.3822940519301261,
@@ -663,7 +663,7 @@
   "max_hour_move": 0.018933158222157687
  },
  {
-  "name": "Rob",
+  "name": "Team 50",
   "b_btc": -0.06905021714599895,
   "b_eth": 0.9931796654813855,
   "idio_ratio2": 0.3031357298334068,
@@ -676,7 +676,7 @@
   "max_hour_move": 0.026236004823033454
  },
  {
-  "name": "poturzniaky",
+  "name": "Team 51",
   "b_btc": 0.24448745699550914,
   "b_eth": 0.3240033948206143,
   "idio_ratio2": 0.4816611587957704,
@@ -689,7 +689,7 @@
   "max_hour_move": 0.017192012480878205
  },
  {
-  "name": "Tamka Capital",
+  "name": "Team 52",
   "b_btc": -0.027649056429987065,
   "b_eth": 0.7080878869201088,
   "idio_ratio2": 1.9489037388881476,
@@ -702,7 +702,7 @@
   "max_hour_move": 0.13568206718224296
  },
  {
-  "name": "QBIT broders flip i flap",
+  "name": "Team 53",
   "b_btc": 0.148823224557847,
   "b_eth": 0.011421834650964264,
   "idio_ratio2": 0.4006634482103964,
@@ -715,7 +715,7 @@
   "max_hour_move": 0.015859424473866568
  },
  {
-  "name": "QuantSzpont",
+  "name": "Team 54",
   "b_btc": 0.09716577479428404,
   "b_eth": -1.1117130982114805,
   "idio_ratio2": 0.2825686373844823,
@@ -728,7 +728,7 @@
   "max_hour_move": 0.028895390019084033
  },
  {
-  "name": "67 Szpont Fund",
+  "name": "Team 55",
   "b_btc": 0.10119731487202488,
   "b_eth": -1.132072526797167,
   "idio_ratio2": 0.29032142212671014,
@@ -741,7 +741,7 @@
   "max_hour_move": 0.02938158531495816
  },
  {
-  "name": "Team WNEK",
+  "name": "Team 56",
   "b_btc": 0.08151884115987991,
   "b_eth": -1.1162397008013432,
   "idio_ratio2": 0.29963751975781205,
@@ -754,7 +754,7 @@
   "max_hour_move": 0.029568287757497203
  },
  {
-  "name": "Yuezhang Chen",
+  "name": "Team 57",
   "b_btc": 0.33937645074728295,
   "b_eth": 0.09477797172299299,
   "idio_ratio2": 0.41175976665023495,
@@ -767,7 +767,7 @@
   "max_hour_move": 0.017270738896360882
  },
  {
-  "name": "QuantBaret",
+  "name": "Team 58",
   "b_btc": 0.03568649454374534,
   "b_eth": 0.850380319464803,
   "idio_ratio2": 0.750084530007433,
@@ -780,7 +780,7 @@
   "max_hour_move": 0.028758271648687384
  },
  {
-  "name": "TheJengar",
+  "name": "Team 59",
   "b_btc": 0.4925047627256831,
   "b_eth": 0.10356139112493207,
   "idio_ratio2": 1.434126517042696,
@@ -793,7 +793,7 @@
   "max_hour_move": 0.07286607726772587
  },
  {
-  "name": "QuantSigmaTeam",
+  "name": "Team 60",
   "b_btc": 0.08391805740958401,
   "b_eth": -0.11321094759022023,
   "idio_ratio2": 0.6446117638203003,
@@ -806,7 +806,7 @@
   "max_hour_move": 0.019530473145566773
  },
  {
-  "name": "MWM",
+  "name": "Team 61",
   "b_btc": 0.4670665694130538,
   "b_eth": 0.04912890944343187,
   "idio_ratio2": 0.5043966991544412,
@@ -819,7 +819,7 @@
   "max_hour_move": 0.021189595345239454
  },
  {
-  "name": "C&C Partners",
+  "name": "Team 62",
   "b_btc": -3.329850355259285,
   "b_eth": 4.205056242559593,
   "idio_ratio2": 3.967440813527097,
@@ -832,7 +832,7 @@
   "max_hour_move": 0.22124063855739706
  },
  {
-  "name": "Vibers",
+  "name": "Team 63",
   "b_btc": 0.4213438934016973,
   "b_eth": -0.5743333128491446,
   "idio_ratio2": 1.307756124831255,
@@ -845,7 +845,7 @@
   "max_hour_move": 0.046885723347337205
  },
  {
-  "name": "Alpha Wolves of 67 Pasteura Street",
+  "name": "Team 64",
   "b_btc": -0.07742332156820367,
   "b_eth": 0.7005507252840129,
   "idio_ratio2": 1.160276654587329,
@@ -858,7 +858,7 @@
   "max_hour_move": 0.05097661098658968
  },
  {
-  "name": "Eigen Capital",
+  "name": "Team 65",
   "b_btc": 1.6998491553340371,
   "b_eth": -0.7393879534131985,
   "idio_ratio2": 0.49295176415836695,

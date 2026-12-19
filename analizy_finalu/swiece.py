@@ -19,7 +19,7 @@ KURSY = str(__import__("pathlib").Path(__file__).parent / "kursy")
 LOG = r"D:\Kariera\trading\Monte-Carlo-Casino\logs\ranking_history.jsonl"
 T0 = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)
 T1 = datetime(2026, 12, 11, 13, 0, tzinfo=timezone.utc)
-TEAM = sys.argv[1] if len(sys.argv) > 1 else "TrenchGoys"
+TEAM = sys.argv[1] if len(sys.argv) > 1 else "Team 01"
 
 
 def platforma(coin):

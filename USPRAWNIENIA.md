@@ -108,7 +108,7 @@ Badania offline (`D:\Kariera\trading\rl_turniej\`, `tradem\wyniki\hfd_2026-12-11
 Z analizy pola w noc 10/11.12 (skrypty lokalne, poza repozytorium):
 
 10. **Korekta pożyczek z całej rundy, nie z 6 h** (ZROBIONE 11.12, punkt 1). `build_field(hours=6)` widzi pożyczki tylko z ostatnich 6 h,
-    więc drużyny z shortem sprzed 6 h (Team WNEK, QuantSzpont, T=M itd., ok. 2 mln w rankingu) liczy jako
+    więc drużyny z shortem sprzed 6 h (Team 56, Team 54, Team 36 itd., ok. 2 mln w rankingu) liczy jako
     rywali na 2 mln. 11.12 o 01:00 bot widział nas na 22. miejscu, a po korekcie z całego logu byliśmy 17.–21.
     Do zmiany: korekta z `logs\ranking_history.jsonl` od startu rundy, dług sprzed logu z ceny ETH na starcie,
     resztki po spłacie (poniżej 5% pożyczki) zerowane.
@@ -138,8 +138,8 @@ Zrobione 11.12 (poza punktami 1-3):
 13. **Dług rywala z kosztami i odsetkami** (`correct_loans`): monety = skok / (1 − 0,3%) / cena, +1% za każde
     00:00 UTC. Sprawdzenie na nas (11.12 08:41 UTC): prawdziwa wartość 998 205, szacunek z rankingu 1 000 132
     (wcześniej 1 003 105). Od 11.12 korekta łapie też małe pożyczki i spłaty (skok > 2% przy wartości stojącej
-    przed i po, czyli w USD): KNFO1 był liczony jako +9,3%, naprawdę ok. 0%. Także druga pożyczka dobrana do
-    reszty limitu (po skoku wartość rusza się o mniej niż 0,2%): TrenchGoys +27,0% → +15,6%.
+    przed i po, czyli w USD): Team 38 był liczony jako +9,3%, naprawdę ok. 0%. Także druga pożyczka dobrana do
+    reszty limitu (po skoku wartość rusza się o mniej niż 0,2%): Team 01 +27,0% → +15,6%.
 14. **Skoki wyceny rzadkie:** `VALUATION_SPIKE_P` 0,15 → 0,0025 (5.12: 2 z 11; 7-11.12: 0 z 272 naszych,
     0,24% z 3734 wycen siedmiu drużyn krypto, głównie 8.12 14:40-15:10).
 15. **Remisy:** ranking na żywo porządkuje równe wartości alfabetycznie po nazwie (380 z 380 znaczników), nie wg
@@ -220,7 +220,7 @@ remisy; w jakiej strefie czasowej są godziny rundy finału.
 ## Testy pod finał (11.12.2026)
 
 Dziennik eksperymentów: `analizy_finalu\DZIENNIK.md` (kalibracja pola na eliminacjach, cel top 3 kontra 1.,
-long z dźwignią, profile rywali, ETH kontra BTC, źródło zysków TrenchGoys). Skrót: pola z backtestu zaniżają
+long z dźwignią, profile rywali, ETH kontra BTC, źródło zysków Team 01). Skrót: pola z backtestu zaniżają
 próg podium ok. 4 razy; na polu z profili prawdziwych drużyn szansa na podium to 4–8%; ETH zostaje lepszy od BTC;
 long z dźwignią i model rywali z dryfem z eliminacji nie dają pewnej poprawy, więc kod bota bez zmian.
 

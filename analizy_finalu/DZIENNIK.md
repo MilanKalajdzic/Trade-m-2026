@@ -29,14 +29,14 @@ od tego, gdzie ETH skończy. Dalsze testy na polu z profili (`--mix real`).
 7 drużyn ≥ 1,2. Wiele drużyn z wysoką zmiennością ma niską korelację z ETH (zmieniają kierunek).
 
 **Anomalie (do decyzji użytkownika, nie do testowania zleceniami bez zgody):**
-- TrenchGoys (+27%): dwa cykle pożyczki. 8.12 08:00–16:20 UTC wartość rosła stale o 5–17 tys. co 10 min
+- Team 01 (+27%): dwa cykle pożyczki. 8.12 08:00–16:20 UTC wartość rosła stale o 5–17 tys. co 10 min
   (+132 tys. w 8 h na ok. 2 mln), także gdy ETH spadał. 9.12 08:00–08:50 UTC: przy płaskim ETH (1431–1442)
   +89 tys. w jednym odstępie, spłata kosztowała 11,5 tys. mniej niż pożyczka; netto +96 tys. (+8,2%) w 50 min.
   Ruch rynku tego nie wyjaśnia. Możliwe przyczyny: sprzedaż w skoki kursu platformy (5.12: +1% przez kilka
   sekund w 11–15% próbek; nasze kupno wypełniło się 1,1% gorzej niż limit, więc wypełnienia po kursie skoku
   się zdarzają), opóźniony kurs albo błąd rozliczenia pożyczki.
-- GBAH: wartość rośnie przy 91% odczytów (agent od logów, `analizy_api\anomalie.md`).
-- KNFO1, TheJengar i inni: pożyczki mniejsze niż 25% portfela; korekta ich nie widziała (KNFO1 liczony jako +9,3%,
+- Team 02: wartość rośnie przy 91% odczytów (agent od logów, `analizy_api\anomalie.md`).
+- Team 38, Team 59 i inni: pożyczki mniejsze niż 25% portfela; korekta ich nie widziała (Team 38 liczony jako +9,3%,
   naprawdę ok. 0%). **Poprawione 11.12** w `exposure.correct_loans` (skok przy wartości stojącej przed i po).
 
 ## 3. Cel Bellmana i menu pozycji (11.12, w toku)
@@ -84,16 +84,16 @@ Bez dryfu rywali (`real0`, nadwyżka z eliminacji uznana za szczęście): B3 8,1
 P3 − B3: −1,4 ± 1,7 p.p. **Wniosek C:** przewaga P3 zależy od tego, czy rywale powtórzą zyski z eliminacji;
 nie wdrażam. Q3 (sama zmienność własna rywali) jest obojętny w obu polach.
 
-## 5. Skąd zysk TrenchGoys i GBAH (11.12)
+## 5. Skąd zysk Team 01 i Team 02 (11.12)
 
 Decyzja użytkownika: nie zgłaszamy, najpierw ustalamy źródło. Skrypty: `usd_skoki.py`, `przewaga.py`, `latencja.py`.
 
 **Regresja zmian wartości co 10 min na zwroty BTC i ETH (stała = zysk, którego rynek nie tłumaczy):**
-TrenchGoys +10,1% (t = 2,2), GBAH +5,1% (t = 1,9; przy stojącym rynku 70 odstępów na plus, 38 na minus),
-acc2 +1,5% (t = 3,3, drobne kwoty). Pozostałe drużyny bez istotnej stałej (przy 48 drużynach t ≈ 2 bywa
+Team 01 +10,1% (t = 2,2), Team 02 +5,1% (t = 1,9; przy stojącym rynku 70 odstępów na plus, 38 na minus),
+Team 11 +1,5% (t = 3,3, drobne kwoty). Pozostałe drużyny bez istotnej stałej (przy 48 drużynach t ≈ 2 bywa
 przypadkiem, więc liczy się wzorzec poniżej, nie samo t).
 
-**Wzorzec TrenchGoys (8.12 08:00–16:20 UTC, pożyczka BTC ok. 0,93 mln otwarta):**
+**Wzorzec Team 01 (8.12 08:00–16:20 UTC, pożyczka BTC ok. 0,93 mln otwarta):**
 - przy prawie każdym znaczniku wyceny same USD (wartość stoi co do dolara, choć ETH i BTC się ruszają);
 - między znacznikami 28 skoków wartości: 26 na plus (+0,06% do +0,81% całej wartości, razem ok. +132 tys.),
   2 na minus (−0,64% i −0,82%, 15:00 i 15:10, w czasie spadku ETH o 1,5%);
@@ -111,9 +111,9 @@ transakcja na giełdzie z inną ceną przestawia kurs platformy, a transakcje dr
 (5.12: kupno 1,1% gorzej od limitu w czasie skoku). Skoki +1,0–1,1% w 11–15% próbek co 5 s (5.12) i zatrzymany
 kurs +4–6% (Z14) to właśnie takie wydruki. Kto co sekundę czyta `/rates` i porównuje z Coinbase, kupuje po
 kursie normalnym i sprzedaje w skoku (albo odwrotnie przy wydruku poniżej rynku): zysk ok. 1% − 2 × 0,1% = 0,8%
-na obrocie. Największy zysk TrenchGoys w odstępie (0,81% całej wartości) to dokładnie ta wielkość; +4% z 9.12
+na obrocie. Największy zysk Team 01 w odstępie (0,81% całej wartości) to dokładnie ta wielkość; +4% z 9.12
 pasuje do zatrzymanego kursu. Dwie straty 8.12 o 15:00 i 15:10 pasują do pomyłki przy prawdziwym spadku rynku.
-GBAH: część zysku z ekspozycji na rynek (korelacja +0,4), stała dodatnia, ale mniejsza i bez wyraźnego wzorca.
+Team 02: część zysku z ekspozycji na rynek (korelacja +0,4), stała dodatnia, ale mniejsza i bez wyraźnego wzorca.
 
 **Pomiar kursu platformy (11.12, 14:34–15:04 UTC, jedno logowanie za zgodą użytkownika, tylko GET):**
 skrypty `kursy_platformy.py`, `swiece.py`, `probki.py`, dane w `kursy\`.
@@ -124,17 +124,17 @@ skrypty `kursy_platformy.py`, `swiece.py`, `probki.py`, dane w `kursy\`.
 - Świece 1-min platformy z całych eliminacji (wszystkie giełdy) wobec Coinbase: maksimum minuty wyżej
   o medianę +0,22%, w 20% minut ponad +0,3%, nigdy ponad +0,42%; minimum jak na Coinbase. W eliminacjach też
   ani jednego skoku +0,5% i więcej.
-- W odstępach, w których TrenchGoys zarabiali, odchylenia były takie jak w pozostałych (+0,23% wobec +0,24%,
+- W odstępach, w których Team 01 zarabiali, odchylenia były takie jak w pozostałych (+0,23% wobec +0,24%,
   korelacja zysku z odchyleniem +0,09).
 
 **Wnioski (11.12):**
 1. **9.12 +89 tys. to druga pożyczka, nie zysk** (pewność wysoka). Platforma liczy limit łącznie dla obu monet
    (`allowed_value`: dozwolone i wzięte, u nas przy otwartej pożyczce zostało 1,7% wolnego limitu). Pierwsza
-   pożyczka TrenchGoys to 91,6% ich wartości (tak samo 8.12), skok o 08:20 to 90,9% pozostałego limitu, czyli
+   pożyczka Team 01 to 91,6% ich wartości (tak samo 8.12), skok o 08:20 to 90,9% pozostałego limitu, czyli
    ta sama proporcja. Wartość stoi potem do końca rundy, więc dług nie został spłacony. Interfejs pisze
    „Max 1 active loan per account”, a platforma najwyraźniej przyjęła drugą. Korekta w kopii łapie to od 11.12
    (`settle` w `correct_loans`, test `test_a_second_loan_on_the_rest_of_the_limit_is_caught`, 246 testów).
-   Po poprawce TrenchGoys mają +15,6% zamiast +27,0%; podium eliminacji: +15,6%, +11,7%, +9,9%.
+   Po poprawce Team 01 mają +15,6% zamiast +27,0%; podium eliminacji: +15,6%, +11,7%, +9,9%.
 2. **8.12 +132 tys. (26 zysków na 28 odstępów, niezależnych od rynku) nie jest wyjaśnione do końca.** Różnica
    kursu między giełdami w strumieniu daje na jednej transakcji najwyżej ok. 0,42% − 2 × 0,1% = 0,2%, a dziś
    mniej niż koszty. Zysk +0,81% w 10 min wymagałby kilku pełnych obrotów całym portfelem w najlepszych
