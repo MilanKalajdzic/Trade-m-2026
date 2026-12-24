@@ -136,13 +136,53 @@ def cmd_demo(args) -> None:
               f"{tb:>8.0%}  {te:>8.0%}{moved}")
     ctx = _context(cb)
     acc = engine.Account("demo", {}, Holdings(float(demo.values[demo.me][-1]), 0.0, 0.0), demo.prices_now())
-    k = args.target_rank or ROUNDS[args.round]["target_rank"]
-    horizon = args.hours_left if args.hours_left is not None else 24.0
-    advice = engine.advise(acc, field, demo.me, ctx, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
-                           view_btc=args.view_btc, view_eth=args.view_eth, use_signal=not args.no_signal,
-                           use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights)
-    print(f"\n'*' = us (in cash). Advice with {horizon:g} hours left:\n")
-    _print_advice(acc.value, advice, k, horizon, ctx)
+    horizon = args.hours_left if args.hours_left is not None else 48.0
+    if args.optimizer:
+        k = args.target_rank or ROUNDS[args.round]["target_rank"]
+        advice = engine.advise(acc, field, demo.me, ctx, target_rank=k, horizon_h=horizon, allow_short=args.allow_short,
+                               view_btc=args.view_btc, view_eth=args.view_eth, use_signal=not args.no_signal,
+                               use_events=not args.no_events, n_sims=args.sims, loan_nights=args.loan_nights)
+        print(f"\n'*' = us (in cash). Advice with {horizon:g} hours left:\n")
+        _print_advice(acc.value, advice, k, horizon, ctx)
+        return
+    _demo_plan(args, demo, field, acc, ctx, args.target_rank or 3, max(1, int(round(horizon))))
+
+
+def _demo_plan(args, demo, field, acc, ctx, k: int, hours: int) -> None:
+    """Solve the Bellman plan for the fake field and show what it would do, now and later."""
+    from tradem import bellman
+    from tradem.policy_map import text_map
+    comps = engine.to_competitors(field, demo.me, acc.prices, demo.ranking())
+    now = _now()
+    sig, rolls = bellman.step_inputs(now, hours, ctx.stats.vol_eth_h, now + timedelta(hours=hours))
+    m, cut = bellman.cutoff_samples(comps, k, hours, ctx.stats, n_sims=args.sims)
+    cash = bellman.EXPOSURES.index(0.0)
+    t0 = time.time()
+    plan = bellman.solve(acc.value, acc.prices["ETH"], hours, sig, m, cut, current=cash, roll_after=rolls, wall=acc.value)
+    print(f"\n'*' = us, in cash with ${acc.value:,.0f}. {hours} hours left, playing for the top {k} of {len(comps) + 1}. "
+          f"Solved in {time.time() - t0:.1f}s.\n")
+    chances = plan.chances(acc.value, acc.prices["ETH"])
+    pick = plan.action(0, acc.value, acc.prices["ETH"], cash)
+    print(f"Chance of the top {k} if we take this position now and follow the plan from there:")
+    for j, (e, c) in enumerate(zip(plan.exposures, chances)):
+        print(f"  {bellman.position_name(e):<11}{c:>7.1%}{'   <- the plan' if j == pick else ''}")
+    print("\nWhat the plan does for every account value (up the side, against $1M) and hour (across),\n"
+          "if ETH stays where it is:\n")
+    print(text_map(plan, np.arange(0.12, -0.121, -0.01)))
+
+
+def cmd_postmortem(args) -> None:
+    """Write a publishable report of a round from the bot's logs (tradem.postmortem)."""
+    from tradem import postmortem
+    rnd = ROUNDS[args.round]
+    cb = Coinbase()
+    report = postmortem.analyse(args.logs, rnd["start"], rnd["end"],
+                                postmortem.coinbase_prices(cb, rnd["start"], rnd["end"]), team=args.team)
+    text = postmortem.render(report, rnd["start"], title=f"The {args.round}, from the bot's logs")
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+    print(f"Saved to {args.out}. It names no other team, account or loan, so it is safe to share.")
 
 
 def cmd_signal(args) -> None:
@@ -1442,12 +1482,21 @@ def build_parser() -> argparse.ArgumentParser:
                         help="cover a short by buying exactly the coins owed (amountToDestinationWallet), falling "
                              "back to the usual buy if the platform refuses it. Test with a small short first")
 
-    d = add("demo", help="field + advice on a fake leaderboard (no login)")
+    d = add("demo", help="the Bellman controller on a fake leaderboard (no login)")
     advice_args(d)
+    d.add_argument("--optimizer", action="store_true",
+                   help="show the older Monte Carlo optimizer's advice instead (it uses the view, signal, event and "
+                        "short options; the controller uses --target-rank, default 3, and --hours-left, default 48)")
     d.add_argument("--teams", type=int, default=30, help="number of fake teams (default 30)")
     d.set_defaults(fn=cmd_demo)
 
     add("signal", help="trend, volatility and events (no login)").set_defaults(fn=cmd_signal)
+
+    pm = add("postmortem", help="report of a finished round from the bot's logs (no login)")
+    pm.add_argument("--logs", default=LOG_DIR, help="the logs folder of the machine the bot ran on (default logs)")
+    pm.add_argument("--out", default="postmortem.md", help="Markdown file to write (default postmortem.md)")
+    pm.add_argument("--team", default="Monte Carlo Casino", help="our name or id on the leaderboard")
+    pm.set_defaults(fn=cmd_postmortem)
 
     b = add("backtest", help="replay historical rounds against a simulated field (no login)")
     b.add_argument("--days", type=int, default=1460, help="history to use (default 1460 = 4 years)")
