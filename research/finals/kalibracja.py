@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia")
+from _paths import ROOT  # noqa: E402,F401
 from tradem import backtest as bt  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))

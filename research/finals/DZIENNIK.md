@@ -35,7 +35,7 @@ od tego, gdzie ETH skończy. Dalsze testy na polu z profili (`--mix real`).
   Ruch rynku tego nie wyjaśnia. Możliwe przyczyny: sprzedaż w skoki kursu platformy (5.12: +1% przez kilka
   sekund w 11–15% próbek; nasze kupno wypełniło się 1,1% gorzej niż limit, więc wypełnienia po kursie skoku
   się zdarzają), opóźniony kurs albo błąd rozliczenia pożyczki.
-- Team 02: wartość rośnie przy 91% odczytów (agent od logów, `analizy_api\anomalie.md`).
+- Team 02: wartość rośnie przy 91% odczytów (agent od logów, `research/platform/anomalie.md`).
 - Team 38, Team 59 i inni: pożyczki mniejsze niż 25% portfela; korekta ich nie widziała (Team 38 liczony jako +9,3%,
   naprawdę ok. 0%). **Poprawione 11.12** w `exposure.correct_loans` (skok przy wartości stojącej przed i po).
 

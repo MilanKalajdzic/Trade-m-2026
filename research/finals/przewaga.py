@@ -8,12 +8,11 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-sys.path.insert(0, r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia")
+from _paths import LOG, ROOT  # noqa: E402,F401
 from tradem.exposure import parse_timeline
 from tradem.history import load_history
 from tradem.market import Coinbase, price_asof
 
-LOG = r"D:\Kariera\trading\Monte-Carlo-Casino\logs\ranking_history.jsonl"
 T0 = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)
 T1 = datetime(2026, 12, 11, 13, 0, tzinfo=timezone.utc)
 CALM = 0.001

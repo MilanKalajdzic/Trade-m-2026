@@ -11,14 +11,13 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia")
+from _paths import LOG, ROOT  # noqa: E402,F401
 from tradem import engine  # noqa: E402
 from tradem.config import ROUNDS, START_VALUE, VALUATION_LAG_S  # noqa: E402
 from tradem.exposure import correct_loans, parse_timeline  # noqa: E402
 from tradem.history import load_history  # noqa: E402
 from tradem.market import Coinbase  # noqa: E402
 
-LOG = r"D:\Kariera\trading\Monte-Carlo-Casino\logs\ranking_history.jsonl"
 TU = Path(__file__).parent
 start = ROUNDS["elimination"]["start"]
 end = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)

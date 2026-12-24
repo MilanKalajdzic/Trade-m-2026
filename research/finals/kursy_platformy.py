@@ -6,8 +6,8 @@ i z której giełdy. Do tego historia świec 1-min platformy (Polygon) z elimina
 z zyskami drużyn.
 
 Uruchamiać z folderu bota zespołu (tam jest .env z danymi logowania; skrypt go nie wypisuje):
-  cd D:\\Kariera\\trading\\Monte-Carlo-Casino
-  D:\\Kariera\\trading\\Monte-Carlo-Casino-usprawnienia\\.venv\\Scripts\\python.exe -X utf8 <ten plik> [minuty]
+  cd <folder bota>
+  python -X utf8 research/finals/kursy_platformy.py [minuty]
 Jedno logowanie. Historia: 10 zapytań. Próbki: 1 zapytanie na sekundę na zmianę BTC/ETH przez [minuty]
 (domyślnie 30). Zatrzymuje się przy pierwszym błędzie HTTP 429 albo 5xx.
 Wyniki: folder kursy obok skryptu (bez identyfikatorów konta).
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia")
+from _paths import ROOT  # noqa: E402,F401
 from tradem import engine  # noqa: E402  (config czyta .env z bieżącego folderu)
 
 WYJSCIE = Path(__file__).parent / "kursy"

@@ -99,10 +99,10 @@ Niczego nie blokują. Tryb wykonawczy włącza użytkownik po przejrzeniu zapis�
 Wyłącznik i błędy działają tylko w strategii `bellman` (domyślnej). Limit startów i blokada drugiej kopii działają
 we wszystkich strategiach `watch`.
 
-Badania offline (`D:\Kariera\trading\rl_turniej\`, `tradem\wyniki\hfd_2026-12-11.md`):
+Badania offline (`rl_turniej\`, `tradem\wyniki\hfd_2026-12-11.md`):
 
 8. Polityka PPO jako pretendent do kontrolera Bellmana: odrzucona (11.12). W symulatorze Bellman wygrywa z PPO
-   o 4–10 p.p. (finał) i 5–10 p.p. (eliminacje); szczegóły `D:\Kariera\trading\rl_turniej\README.md`.
+   o 4–10 p.p. (finał) i 5–10 p.p. (eliminacje); szczegóły `rl_turniej\README.md`.
 9. Filtr tygodniowego trendu (podwójne wybicie SMA168, wejście +2 SD, wyjście +1 SD) jako opcja na finał.
 
 Z analizy pola w noc 10/11.12 (skrypty lokalne, poza repozytorium):
@@ -116,7 +116,7 @@ Z analizy pola w noc 10/11.12 (skrypty lokalne, poza repozytorium):
     backteście (`BellmanPolicy(anchor_on_value=True)`, stara siatka: `anchor_on_value=False`, w lidze polityka
     `A3`). Test: przy 1 000 108 $ stara siatka grała (0,5 ETH), nowa trzyma gotówkę (szansa 100%). Liga (285 rund,
     pary): nowa − stara = −0,7 ± 0,9 p.p. na polu `real0` i na `elim`, czyli bez istotnej różnicy; w finale próg
-    podium leży daleko nad 1 mln (`analizy_finalu\DZIENNIK.md`, sekcja 7).
+    podium leży daleko nad 1 mln (`research/finals/DZIENNIK.md`, sekcja 7).
     Przy `dx` = 0,1% wartość 1 000 108 $ wpada w punkt 1 000 000,
     czyli w remis z bezczynnymi drużynami, liczony jako przegrana. Solver zaniża wtedy gotówkę i pod koniec rundy
     gra niepotrzebnie (symulacja: start polityki po 20 h dawał 49% zamiast 61%). Do zmiany: `wall` = nasza
@@ -126,7 +126,7 @@ Z analizy pola w noc 10/11.12 (skrypty lokalne, poza repozytorium):
 
 ## Z przeglądu API i logów (11.12.2026)
 
-Notatki w `analizy_api\`: `aplikacja_webowa.md` (kod aplikacji webowej: zadania serwera, oprocentowanie, opłaty),
+Notatki w `research/platform/`: `aplikacja_webowa.md` (kod aplikacji webowej: zadania serwera, oprocentowanie, opłaty),
 `katalog_api.md` (endpointy, zachowania, sprzeczności z kodem, pytania do organizatorów), `anomalie.md` (pomiary
 na logach eliminacji). Bez identyfikatorów kont.
 
@@ -173,7 +173,7 @@ Kandydaci:
     (stałe odchylenie −0,10%). **ZROBIONE 11.12:** `implied_prices(..., lag_s, haircut)` liczy cenę rynkową
     z `createdAt` + 60 s i dzieli przez 0,999 (`valuationcheck`).
 
-Pytania do organizatorów (szczegóły: `analizy_api\katalog_api.md`, 5.3): czy ranking końcowy odejmuje dług i po
+Pytania do organizatorów (szczegóły: `research/platform/katalog_api.md`, 5.3): czy ranking końcowy odejmuje dług i po
 jakiej cenie; który znacznik wyceny jest końcowy (koniec eliminacji 22:59:59 UTC, znacznik 23:00 wycenia 20-140 s
 później); jakie oprocentowanie obowiązuje (strona 0,05%/dzień, panel admina 10%, pomiar 1%); jak rozstrzyga się
 remisy; w jakiej strefie czasowej są godziny rundy finału.
@@ -190,7 +190,7 @@ remisy; w jakiej strefie czasowej są godziny rundy finału.
     transakcji w chwili wykonania, więc zysk jest niepewny. Dotyczy każdego kawałka zlecenia (do 100 tys. USD), więc duże przełączenie może
     potrwać do ok. 2,5 min dłużej. Zapytania co 1 s: tyle samo, co pomiar z 11.12 (1800 próbek, 0 błędów). Giełda
     i czas czekania trafiają do `trades_full.jsonl` (`guard.venue`, `guard.venue_wait_s`). Pomiar:
-    `analizy_finalu\DZIENNIK.md`, sekcja 5.
+    `research/finals/DZIENNIK.md`, sekcja 5.
 
 ## Zmiany pod finał (11.12.2026, po odwołaniu eliminacji)
 
@@ -219,7 +219,7 @@ remisy; w jakiej strefie czasowej są godziny rundy finału.
 
 ## Testy pod finał (11.12.2026)
 
-Dziennik eksperymentów: `analizy_finalu\DZIENNIK.md` (kalibracja pola na eliminacjach, cel top 3 kontra 1.,
+Dziennik eksperymentów: `research/finals/DZIENNIK.md` (kalibracja pola na eliminacjach, cel top 3 kontra 1.,
 long z dźwignią, profile rywali, ETH kontra BTC, źródło zysków Team 01). Skrót: pola z backtestu zaniżają
 próg podium ok. 4 razy; na polu z profili prawdziwych drużyn szansa na podium to 4–8%; ETH zostaje lepszy od BTC;
 long z dźwignią i model rywali z dryfem z eliminacji nie dają pewnej poprawy, więc kod bota bez zmian.

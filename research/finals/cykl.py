@@ -1,12 +1,11 @@
 import sys
 from datetime import datetime, timezone, timedelta
 import numpy as np
-sys.path.insert(0, r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia")
+from _paths import LOG, ROOT  # noqa: E402,F401
 from tradem.config import ROUNDS
 from tradem.exposure import parse_timeline
 from tradem.history import load_history
 from tradem.market import Coinbase, price_asof
-LOG = r"D:\Kariera\trading\Monte-Carlo-Casino\logs\ranking_history.jsonl"
 name, a, b = sys.argv[1], sys.argv[2], sys.argv[3]
 t0 = datetime.fromisoformat(a).replace(tzinfo=timezone.utc); t1 = datetime.fromisoformat(b).replace(tzinfo=timezone.utc)
 p = parse_timeline(load_history(LOG, t0, t1))

@@ -16,8 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-KOPIA = r"D:\Kariera\trading\Monte-Carlo-Casino-usprawnienia"
-sys.path.insert(0, KOPIA)
+from _paths import ROOT  # noqa: E402,F401
 from tradem import backtest as bt  # noqa: E402
 
 TU = Path(__file__).parent
