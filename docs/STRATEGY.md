@@ -1,5 +1,8 @@
 # Strategy: how we win Trade'M 2026
 
+> This is the plan as we played it in December 2026. Its backtest numbers come from simulated rivals that
+> turned out too weak: see [against realistic rivals](../README.md#against-realistic-rivals).
+
 Numbers behind every claim here are in [RESEARCH.md](RESEARCH.md).
 
 ## The competition in one paragraph

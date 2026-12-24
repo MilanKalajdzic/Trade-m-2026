@@ -261,6 +261,11 @@ statistical effect (ETH/BTC 5-minute autocorrelation -0.04) is worth 1 to 2 bp p
 
 ## 11. The Bellman controller vs chase-and-lock (Dec 5)
 
+> **Read this with care:** the four fields below turned out far milder than the real teams. Against
+> rivals modelled on the real ones, the controller reached the podium in 4% to 8% of rounds, no better
+> than holding ETH. See [the README](../README.md#against-realistic-rivals) and
+> [research/finals](../research/README.md).
+
 `tradem/bellman.py` solves each round as a control problem by backward induction: state (hour,
 our value, ETH log move since the solve, position held), positions short 97% / half short / cash /
 half long / long ETH, costs (0.2% fee per traded weight, 0.2% loan fee on a new short, a nightly

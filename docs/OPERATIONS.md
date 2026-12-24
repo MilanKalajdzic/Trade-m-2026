@@ -39,7 +39,8 @@ No login needed (try these now):
 | Command | What it does |
 |---|---|
 | `python bot.py signal` | Trend, volatility, expected moves, upcoming events, time to the next loan interest charge. |
-| `python bot.py demo` | Fake leaderboard of 30 teams on real prices: estimated vs true positions, then advice. |
+| `python bot.py demo` | Fake leaderboard of 30 teams on real prices: estimated vs true positions, then the Bellman controller's plan and a map of what it would do. `--optimizer` shows the older optimizer's advice. |
+| `python bot.py postmortem` | Report of a finished round from the bot's `logs` folder: what it held, what it cost, when the podium got away. Names no other team, so it is safe to share. `--round elimination`, `--round final`. |
 | `python bot.py backtest` | Replays 4 years of 5-day rounds against a simulated field. Add `--round final` for top 3 of 20. |
 | `python bot.py league` | The Bellman controller vs chase-and-lock vs cash on the same 285 rounds. `--field idle/default/competitive/shorting`, `--round final`. Takes several minutes. |
 
@@ -156,10 +157,10 @@ Measured in the elimination (Dec 7-11): trades cost 0.1% each way vs the market,
 the leaderboard values coins at Coinbase about 60 s after each stamp, times 0.999. Still to confirm
 with the organizers: whether the final ranking subtracts debt and at what price, which stamp is
 final, how ties are ranked, and whether the accounts are reset for the finals. Notes:
-`USPRAWNIENIA.md` and `analizy_api/` (in Polish).
+[`research/`](../research/README.md).
 
 ## Tests
 
-`python -m pytest` runs 280 tests offline: login and retries, trade planning, shorts and the
+`python -m pytest` runs 287 tests offline: login and retries, trade planning, shorts and the
 night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
 signals, events, alerts, the safety guards and the backtest.

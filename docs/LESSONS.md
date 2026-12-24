@@ -4,9 +4,9 @@
 cancelled on Dec 11 and every registered team played the final. The bot ran the Bellman
 controller (`watch`, the default strategy) for the whole final.
 
-The finals logs were not analysed, so this list draws on what we measured and fixed during the
+The finals logs have not been analysed yet (`python bot.py postmortem` does it), so this list draws on what we measured and fixed during the
 elimination and the preparation for the final (see [RESEARCH.md](RESEARCH.md),
-[STRATEGY.md](STRATEGY.md) and [USPRAWNIENIA.md](../USPRAWNIENIA.md)).
+[STRATEGY.md](STRATEGY.md) and [research/](../research/README.md)).
 
 ## 1. Measure the platform, do not trust its text
 
@@ -54,6 +54,11 @@ In the elimination, the loan-corrected podium made +15.6%, +11.7% and +9.9% whil
 simulated rivals put that bar about four times too low, so the controller locked in and played
 safe when only a much bolder plan could reach the podium. Nothing we or published research
 tested predicts the direction of BTC or ETH over hours to days after costs.
+
+Tested again on a field rebuilt from the real teams, the controller reached the podium in 4% to 8%
+of rounds, the same as simply holding ETH (6% to 7%) within the noise. The 49% podium chance in our
+backtest measured how weak the simulated rivals were, not how strong the bot was. During the final
+itself ETH fell as much as 11% and still ended 3% up.
 
 **Next time:** calibrate the simulated field on real leaderboard data from day one, plan for the
 real bar, and take full-size, contrarian risk early, when a gap can still be closed.

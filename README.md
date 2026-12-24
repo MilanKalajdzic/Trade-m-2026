@@ -7,7 +7,7 @@ controller that reads the live leaderboard and holds whichever position gives th
 finishing on top.
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-280%20passing-2ea44f)
+[![tests](https://github.com/MilanKalajdzic/Trade-m-2026/actions/workflows/tests.yml/badge.svg)](https://github.com/MilanKalajdzic/Trade-m-2026/actions/workflows/tests.yml)
 ![Dependencies](https://img.shields.io/badge/dependencies-numpy%20%7C%20requests-informational)
 ![Result](https://img.shields.io/badge/Trade%27M%202026-11th%20of%2067-8a2be2)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
@@ -17,7 +17,7 @@ finishing on top.
 | **The game** | 5-day rounds, $1,000,000 of virtual USD, only BTC and ETH, shorts through coin loans, ranked only by final portfolio value against about 67 teams. |
 | **The insight** | No short-horizon price signal survived out of sample (451 hypotheses tested), so the edge has to come from the tournament: maximise the chance of a top rank, not the expected profit. |
 | **The engine** | A Bellman controller: backward induction over (hour, our value, ETH move, position), where the bar to beat is simulated from every rival's estimated position on the live leaderboard. |
-| **The evidence** | On 285 historical rounds against simulated fields: chance of qualifying 61% to 71%, chance of a podium 37% to 49%, against the best simpler strategy. |
+| **The evidence** | Mixed. Against mild simulated rivals it clearly beat every simpler strategy we tried (podium in 49% of 285 rounds instead of 37%). Against rivals modelled on the real teams it did [no better than holding ETH](#against-realistic-rivals). |
 | **The result** | 11th of about 67 teams in the final (Dec 14-18, 2026). |
 
 ## How it works
@@ -61,11 +61,21 @@ U_T(v, m, j) = \Pr\big(C_T < e^{\,v - \kappa_j} \;\big|\; m_T = m\big)
 - $\Delta m$ is an hourly ETH move from a Student-t with 3 degrees of freedom, scaled by the hour's volatility forecast and tilted to a martingale (no view on direction).
 - $C_T$ is the K-th best final value among the rivals. It is simulated from each team's estimated BTC/ETH exposure and how often it trades, conditioned on the ETH move, so the controller knows where the bar will be if ETH rises or falls.
 
-Nobody told it how to play, but the solution behaves like a seasoned contestant:
+Nobody told it how to play. These maps show what it worked out by itself, for every account value
+and every hour of a round:
 
-- **Against an idle field** (teams sitting at $1M), it takes a cheap position until it is safely above the wall, then sits in cash: the classic lock-in.
-- **When the leaders are long**, it goes against them (cash or short), and once ahead it copies the cutoff team's exposure so a market move cannot take the lead away.
-- **When far behind late**, it takes the boldest position; **when safely ahead**, it shrinks risk.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/policy-dark.png">
+  <img alt="Two maps of the controller's choice by account value and day. Against teams that never trade it goes long while below $1M and sits in cash above it. Against teams that hold crypto it shorts ETH when behind, copies them with a half long when ahead, and opens no new short in the hours before each night's loan charge." src="docs/img/policy-light.png">
+</picture>
+
+- **Against idle teams** (left) it takes risk until it is above $1M, then locks in and sits in cash.
+- **Against teams that hold crypto** (right) it bets against them when behind, because holding the
+  same coins can never catch them up, and copies them when ahead, so the market cannot take the
+  lead away.
+- **The grey gaps between the red blocks** are the evenings: opening a short just before the
+  nightly loan charge is money wasted, so it waits until the charge has passed.
+- **The grey corner at the bottom right** is where it is too late to catch up.
 
 Simulating the policy on random paths reproduces the win rate the plan predicts (93.5% predicted
 vs 92.4% simulated against an idle field, 82.9% vs 84.2% against a long field).
@@ -88,9 +98,22 @@ against us and every short pays its nightly roll. The same numbers as a table:
 | Competitive | 50.2% | **64.2%** | 37.5% | **45.6%** |
 | Shorting | 54.7% | **64.6%** | 25.3% | **42.8%** |
 
-The caveat that mattered most in the end: the simulated rivals were milder than the real ones. In
-the elimination the real podium made 10% to 16% in five days while ETH went nowhere, about four
-times the bar the simulated fields set (see [Lessons](docs/LESSONS.md)).
+### Against realistic rivals
+
+Those rivals were too easy. In the elimination the real podium made 10% to 16% in five days while
+ETH went nowhere, about four times the bar the simulated fields set. So we rebuilt the field from
+the 66 real teams' results and ran the same 285 rounds again, three ways, playing for the top 3:
+
+| Chance of the top 3 of 67 | Controller | Just holding ETH | Difference |
+|---|---|---|---|
+| Rivals keep half of the edge they showed in the elimination | 3.9% | 5.6% | -1.8 ± 1.6 points |
+| That edge was luck | 8.1% | 6.0% | +2.1 ± 2.1 points |
+| They keep half of it, and hold BTC as well as ETH | 4.6% | 6.7% | -2.1 ± 1.8 points |
+
+A team picked at random has 4.5%. On average over the three fields the difference is
+-0.6 ± 1.5 points: **against realistic opponents we cannot show that the controller beats buying ETH
+and waiting.** We found out days before the final. Giving the controller a better model of its rivals
+did not clearly help either. Details: [research](research/README.md) and [Lessons](docs/LESSONS.md).
 
 ## Research highlights
 
@@ -115,7 +138,7 @@ Full write-ups: [docs/RESEARCH.md](docs/RESEARCH.md) (methods and numbers) and
 
 ## Engineering
 
-- **280 offline tests** against a fake platform that answers like the real one: trade planning,
+- **Offline tests** (287, run on Linux and Windows for every push) against a fake platform that answers like the real one: trade planning,
   shorts and the nightly roll, exposure estimation and loan correction, the solver, the live
   decision rules, safety guards and the backtest harness.
 - **Safe by default.** Dry run unless `--live`, a `STOP` file kill switch, a price guard that
@@ -145,10 +168,11 @@ tradem/
   executor.py           orders from target weights, chunking, budget, kill switch
   guards.py             unattended-running guards
   client.py, engine.py  platform API client and account / field assembly
-tests/                  280 tests, offline
+  policy_map.py         the maps above, as text for the demo
+  postmortem.py         a publishable report of a round from the bot's logs
+tests/                  287 tests, offline
 docs/                   strategy, research, lessons, operations manual, charts
-analizy_api/            platform and API notes (in Polish)
-analizy_finalu/         finals experiments and data (in Polish)
+research/               experiments and platform measurements (guide in English, notes in Polish)
 ```
 
 ## Try it
@@ -157,8 +181,8 @@ analizy_finalu/         finals experiments and data (in Polish)
 git clone https://github.com/MilanKalajdzic/Trade-m-2026
 cd Trade-m-2026
 pip install -r requirements.txt
-python -m pytest                 # 280 tests, offline
-python bot.py demo               # a fake 30-team leaderboard on live prices: estimates and advice
+python -m pytest                 # 287 tests, offline
+python bot.py demo               # the controller against 30 fake teams on live prices, with its map
 python bot.py league             # the controller vs simpler strategies on 285 historical rounds
 ```
 
