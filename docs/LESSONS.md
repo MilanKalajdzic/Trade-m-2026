@@ -68,7 +68,14 @@ The bot froze twice in one morning, most likely from a click in the PowerShell w
 it in "Select" mode) or a sleeping laptop. A restart script once dropped its arguments and ran the
 bot in advice-only mode, and two copies running at once would have traded the same account.
 
-**Next time:** one machine and one copy (the `bot.lock` guard), sleep off, QuickEdit off, the
-Discord status every 4 hours so that silence means trouble, and a look at the first lines after
-every restart (LIVE, the right round and goal). Start the bot before the round opens, not eight hours in,
-and have it save every plan to a file: we can show what it did in the final, but not why.
+Our alarm was off when it mattered. The bot posts a Discord status every 4 hours, so that silence
+means trouble, but once it moved to another computer no messages came at all, the final included. Most
+likely the webhook was never copied: it sits in `.env`, which is kept out of git on purpose. The bot
+gave no sign of it, because without a webhook it simply skips the message. So all through the final
+silence meant nothing, and its position and odds, sent every 4 hours, reached nobody.
+
+**Next time:** one machine and one copy (the `bot.lock` guard), sleep off, QuickEdit off, and a look
+at the first lines after every restart (LIVE, the right round and goal). Test the alarm after every
+move to a new machine: no trading until the "watch started" message has arrived, and a bot without a
+webhook should say so loudly at startup. Start it before the round opens, not eight hours in, and have
+it save every plan to a file: we can show what it did in the final, but not why.
