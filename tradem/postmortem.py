@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -36,6 +37,7 @@ class Order:
     coin: str
     coins: float
     usd: float
+    whole: bool = True   # False for the later parts of a split order
 
 
 @dataclass
@@ -47,6 +49,7 @@ class Report:
     eth: np.ndarray                      # ETH price at each valuation
     teams: int
     podium: list[float]                  # final values of the best three teams
+    eth_open: float                      # ETH price when the round opened (the recording can start later)
     segments: list[dict] = field(default_factory=list)
     costs: dict = field(default_factory=dict)
 
@@ -65,9 +68,12 @@ def read_orders(path: str, start: datetime, end: datetime, price_at) -> list[Ord
             if not start <= t <= end:
                 continue
             amount = float(row["amount_from_source"])
+            part = re.match(r"chunk (\d+)/(\d+)", row.get("detail") or "")
+            if part:                       # every part of a split order logs the whole order's amount
+                amount /= int(part.group(2))
             price = price_at(row["coin"], t.timestamp())
             coins, usd = (amount / price, amount) if row["side"] == "BUY" else (amount, amount * price)
-            out.append(Order(t, row["side"], row["coin"], coins, usd))
+            out.append(Order(t, row["side"], row["coin"], coins, usd, whole=not part or part.group(1) == "1"))
     return sorted(out, key=lambda o: o.time)
 
 
@@ -94,8 +100,12 @@ def holding_segments(orders: list[Order], times: np.ndarray, value: np.ndarray, 
     """Stretches with the same position: [{start, end, position, eth_move, change}].
 
     Orders are replayed from an empty account, so a position carried into the round is not seen.
-    Orders less than settle_s apart (a big order is split into parts) count as one change.
+    Orders less than settle_s apart (a big order is split into parts) count as one change, dated at the
+    first. A stretch is measured from the last valuation made before it, so its own trades count in it.
     """
+    def before(t: float) -> int:
+        return max(int(np.searchsorted(times + VALUATION_LAG_S, t, side="left")) - 1, 0)
+    began = None
     net, btc = {"BTC": 0.0, "ETH": 0.0}, 0.0
     marks: list[tuple[float, str]] = [(float(times[0]), "cash")]
     for i, o in enumerate(orders):
@@ -103,16 +113,18 @@ def holding_segments(orders: list[Order], times: np.ndarray, value: np.ndarray, 
             net[o.coin] += o.coins if o.side == "BUY" else -o.coins
             btc = o.usd / o.coins if o.coin == "BTC" and o.coins else btc
         t = o.time.timestamp()
+        began = t if began is None else began
         if i + 1 < len(orders) and orders[i + 1].time.timestamp() - t < settle_s:
             continue
         k = min(int(np.searchsorted(times, t)), len(times) - 1)
         weight = (net["ETH"] * eth[k] + net["BTC"] * btc) / value[k]
         name = position_name(EXPOSURES[nearest_position(weight)])
         if name != marks[-1][1]:
-            marks.append((t, name))
+            marks.append((began, name))
+        began = None
     out = []
     for (t0, name), t1 in zip(marks, [m[0] for m in marks[1:]] + [float(times[-1])]):
-        a, b = (min(int(np.searchsorted(times, t)), len(times) - 1) for t in (t0, t1))
+        a, b = before(t0), before(t1) if t1 < times[-1] else len(times) - 1
         out.append({"start": t0, "end": t1, "position": name, "eth_move": eth[b] / eth[a] - 1.0,
                     "change": value[b] / value[a] - 1.0})
     return [s for s in out if s["end"] > s["start"]]
@@ -170,13 +182,13 @@ def analyse(logs: str, start: datetime, end: datetime, prices, team: str = "Mont
     interest = interest_coins(os.path.join(logs, "loans.jsonl"), start, end)
     traded = sum(o.usd for o in orders if o.side in ("BUY", "SELL"))
     borrowed = sum(o.usd for o in orders if o.side == "LOAN")
-    costs = {"orders": sum(o.side in ("BUY", "SELL") for o in orders), "traded": traded,
+    costs = {"orders": sum(o.side in ("BUY", "SELL") and o.whole for o in orders), "traded": traded,
              "spread": TRADE_COST * traded, "loans": sum(o.side == "LOAN" for o in orders),
              "loan_fee": LOAN_FEE * borrowed,
              "interest": sum(c * price_at(coin, times[-1]) for coin, c in interest.items())}
     return Report(times, us, 1 + (rivals > us[:, None]).sum(axis=1), top[:, 2] if top.shape[1] > 2 else us * np.nan,
                   eth, rivals.shape[1] + 1, sorted([*top[-1, :3], us[-1]], reverse=True)[:3],
-                  holding_segments(orders, times, us, eth), costs)
+                  price_at("ETH", start.timestamp()), holding_segments(orders, times, us, eth), costs)
 
 
 def render(r: Report, start: datetime, title: str = "The final, from the bot's logs") -> str:
@@ -187,24 +199,29 @@ def render(r: Report, start: datetime, title: str = "The final, from the bot's l
     def clock(t: float) -> str:
         return f"{datetime.fromtimestamp(t, tz=CET):%a %b %d %H:%M}"
     gain = r.value / START_VALUE - 1.0
-    hold = r.eth[-1] / r.eth[0] * (1 - TRADE_COST) * (1 - VALUATION_HAIRCUT) - 1.0
+
+    def hold(bought_at: float) -> str:
+        return pct(r.eth[-1] / bought_at * (1 - TRADE_COST) * (1 - VALUATION_HAIRCUT) - 1.0)
+    late = r.times[0] - start.timestamp() > 1200.0
     total = r.costs["spread"] + r.costs["loan_fee"] + r.costs["interest"]
     lines = [f"# {title}", "",
              f"Finished **{r.rank[-1]} of {r.teams}** at {pct(gain[-1])}. The podium stood at "
              + ", ".join(pct(v / START_VALUE - 1) for v in r.podium)
-             + f". Buying ETH at the start and holding it would have made {pct(hold)}.", "",
+             + f". Buying ETH when the round opened and holding it would have made {hold(r.eth_open)}"
+             + (f"; buying it when our records start, {hold(r.eth[0])}" if late else "") + ".", "",
+             *([f"Our records start on {clock(r.times[0])}, not when the round opened.", ""] if late else []),
              "Values have open loans subtracted and are estimated from the recorded leaderboard (within about "
              "0.3%). Times are Polish.", "", "## Day by day", "",
-             "| End of day | ETH since the start | Us | Our rank | 3rd best rival | Gap |", "|---|---|---|---|---|---|"]
+             "| End of day | ETH since the round opened | Us | Our rank | 3rd best rival | Gap |", "|---|---|---|---|---|---|"]
     for d in range(1, 8):
         t = (start + timedelta(days=d)).timestamp()
         k = int(np.searchsorted(r.times, t, side="right")) - 1
         if k < 0 or (d > 1 and r.times[k] <= (start + timedelta(days=d - 1)).timestamp()):
             break
-        lines.append(f"| {d} ({clock(r.times[k])}) | {pct(r.eth[k] / r.eth[0] - 1)} | {pct(gain[k])} | {r.rank[k]} | "
+        lines.append(f"| {d} ({clock(r.times[k])}) | {pct(r.eth[k] / r.eth_open - 1)} | {pct(gain[k])} | {r.rank[k]} | "
                      f"{pct(r.third[k] / START_VALUE - 1)} | {(r.third[k] - r.value[k]) / START_VALUE * 100:+.1f} points |")
     ahead = np.flatnonzero(r.rank <= 3)
-    lines += ["", (f"We were in the top three at {len(ahead) / len(r.rank):.0%} of valuations, the last time on "
+    lines += ["", (f"We were in the top three at {len(ahead)} of {len(r.rank)} valuations, the last time on "
                    f"{clock(r.times[ahead[-1]])}." if len(ahead) else "We were never in the top three.")]
     lines += ["", "## What the bot held", "", "| From | To | Position | ETH moved | We made |", "|---|---|---|---|---|"]
     lines += [f"| {clock(s['start'])} | {clock(s['end'])} | {s['position']} | {pct(s['eth_move'])} | {pct(s['change'])} |"
