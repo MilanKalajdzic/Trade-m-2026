@@ -9,16 +9,16 @@ finishing on top.
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 [![tests](https://github.com/MilanKalajdzic/Trade-m-2026/actions/workflows/tests.yml/badge.svg)](https://github.com/MilanKalajdzic/Trade-m-2026/actions/workflows/tests.yml)
 ![Dependencies](https://img.shields.io/badge/dependencies-numpy%20%7C%20requests-informational)
-![Result](https://img.shields.io/badge/Trade%27M%202026-11th%20of%2067-8a2be2)
+![Result](https://img.shields.io/badge/Trade%27M%202026-11th%20of%2071-8a2be2)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 | | |
 |---|---|
-| **The game** | 5-day rounds, $1,000,000 of virtual USD, only BTC and ETH, shorts through coin loans, ranked only by final portfolio value against about 67 teams. |
+| **The game** | 5-day rounds, $1,000,000 of virtual USD, only BTC and ETH, shorts through coin loans, ranked only by final portfolio value against 70 other teams. |
 | **The insight** | No short-horizon price signal survived out of sample (451 hypotheses tested), so the edge has to come from the tournament: maximise the chance of a top rank, not the expected profit. |
 | **The engine** | A Bellman controller: backward induction over (hour, our value, ETH move, position), where the bar to beat is simulated from every rival's estimated position on the live leaderboard. |
 | **The evidence** | Mixed. Against mild simulated rivals it clearly beat every simpler strategy we tried (podium in 49% of 285 rounds instead of 37%). Against rivals modelled on the real teams it did [no better than holding ETH](#against-realistic-rivals). |
-| **The result** | 11th of about 67 teams in the final (Dec 14-18, 2026). |
+| **The result** | 11th of 71 teams in the final (Dec 14-18, 2026), after being [last on the first night](docs/FINAL.md). |
 
 ## How it works
 
@@ -110,7 +110,7 @@ the 66 real teams' results and ran the same 285 rounds again, three ways, playin
 | That edge was luck | 8.1% | 6.0% | +2.1 ± 2.1 points |
 | They keep half of it, and hold BTC as well as ETH | 4.6% | 6.7% | -2.1 ± 1.8 points |
 
-A team picked at random has 4.5%. On average over the three fields the difference is
+A team picked at random has 4.5%. (We expected 67 teams in the final; 71 played.) On average over the three fields the difference is
 -0.6 ± 1.5 points: **against realistic opponents we cannot show that the controller beats buying ETH
 and waiting.** We found out days before the final. Giving the controller a better model of its rivals
 did not clearly help either. Details: [research](research/README.md) and [Lessons](docs/LESSONS.md).
@@ -138,7 +138,7 @@ Full write-ups: [docs/RESEARCH.md](docs/RESEARCH.md) (methods and numbers) and
 
 ## Engineering
 
-- **Offline tests** (287, run on Linux and Windows for every push) against a fake platform that answers like the real one: trade planning,
+- **Offline tests** (290, run on Linux and Windows for every push) against a fake platform that answers like the real one: trade planning,
   shorts and the nightly roll, exposure estimation and loan correction, the solver, the live
   decision rules, safety guards and the backtest harness.
 - **Safe by default.** Dry run unless `--live`, a `STOP` file kill switch, a price guard that
@@ -170,7 +170,7 @@ tradem/
   client.py, engine.py  platform API client and account / field assembly
   policy_map.py         the maps above, as text for the demo
   postmortem.py         a publishable report of a round from the bot's logs
-tests/                  287 tests, offline
+tests/                  290 tests, offline
 docs/                   strategy, research, lessons, operations manual, charts
 research/               experiments and platform measurements (guide in English, notes in Polish)
 ```
@@ -181,7 +181,7 @@ research/               experiments and platform measurements (guide in English,
 git clone https://github.com/MilanKalajdzic/Trade-m-2026
 cd Trade-m-2026
 pip install -r requirements.txt
-python -m pytest                 # 287 tests, offline
+python -m pytest                 # 290 tests, offline
 python bot.py demo               # the controller against 30 fake teams on live prices, with its map
 python bot.py league             # the controller vs simpler strategies on 285 historical rounds
 ```
@@ -191,10 +191,18 @@ Running it against the platform (login, commands, safety, running 24/7) is cover
 
 ## Results and lessons
 
-We finished **11th of about 67 teams** in the final. The elimination round was cancelled, so
-every registered team played the final. The six lessons we took away, each with the numbers
-behind it, are in [docs/LESSONS.md](docs/LESSONS.md). In short: measure the platform instead of
-trusting its texts, test the edge cases before going live, treat the leaderboard as a measurement,
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/final-dark.svg">
+  <img alt="Our account in the final: last of 71 on Monday night at 6.8% down, about 12% down on Wednesday, 11th on Friday at 2.7% up." src="docs/img/final-light.svg">
+</picture>
+
+We finished **11th of 71 teams** in the final at +2.7%, 4 points short of the podium. The bot put
+everything into ETH on Monday morning, was last of 71 that night, and held on through a 12% loss
+while ETH came back. [The final, day by day](docs/FINAL.md) has the whole story.
+
+The elimination round was cancelled, so every registered team played the final. The six lessons we
+took away, each with the numbers behind it, are in [docs/LESSONS.md](docs/LESSONS.md). In short:
+measure the platform instead of trusting its texts, test the edge cases before going live, treat the leaderboard as a measurement,
 get the rules in writing, calibrate the simulated rivals on real data, and treat operations as
 seriously as the model.
 

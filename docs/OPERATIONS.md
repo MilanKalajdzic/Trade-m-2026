@@ -161,6 +161,6 @@ final, how ties are ranked, and whether the accounts are reset for the finals. N
 
 ## Tests
 
-`python -m pytest` runs 287 tests offline: login and retries, trade planning, shorts and the
+`python -m pytest` runs 290 tests offline: login and retries, trade planning, shorts and the
 night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
 signals, events, alerts, the safety guards and the backtest.

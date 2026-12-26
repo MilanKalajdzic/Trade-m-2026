@@ -2,6 +2,8 @@
 
 policy-*.png: what the Bellman controller does for every account value and hour of a 5-day round,
 solved here from scratch against two made-up fields of 66 rivals (see policy_fields).
+final-*.svg: our week in the final. Day-end values and ranks from `python bot.py postmortem`, the
+line between them from Coinbase's ETH price (final_eth.csv), because the account was all ETH.
 backtest-*.svg: the league results. Numbers: docs/RESEARCH.md section 11 (285 historical 5-day rounds per simulated field, ties counted
 against us, every short paying its nightly roll). "Best chase-and-lock" is the best of the chase
 variants in each field. Run from the repo root (needs matplotlib, not a bot dependency):
@@ -124,6 +126,58 @@ def draw_policy(mode: str, path: str) -> None:
     plt.close(fig)
 
 
+# Day-end valuations (23:50): hour of the round, our gain %, our rank of 71, third best rival's gain %.
+FINAL_DAYS = [(23.83, -6.8, 71, 6.5), (47.83, -5.5, 67, 3.1), (71.83, -8.6, 69, 6.0), (95.83, -0.5, 48, 4.4),
+              (119.83, 2.7, 11, 6.7)]
+BOUGHT_H, BOUGHT_AT = 8.52, 1478.2                    # Monday 08:31, Coinbase's price in that minute
+
+
+def draw_final(mode: str, path: str) -> None:
+    c = THEMES[mode]
+    plt.rcParams.update({"svg.fonttype": "none", "font.family": "sans-serif",
+                         "font.sans-serif": FONTS, "font.size": 11})
+    here = os.path.dirname(os.path.abspath(__file__))
+    hours, eth = np.loadtxt(os.path.join(here, "final_eth.csv"), delimiter=",", skiprows=1, unpack=True)
+    ours = np.where(hours < BOUGHT_H, 0.0, (0.999 * 0.999 * eth / BOUGHT_AT - 1.0) * 100)
+    fig, ax = plt.subplots(figsize=(10, 4.3))
+    fig.patch.set_alpha(0.0)
+    ax.set_facecolor("none")
+    ax.axhline(0, color=c["muted"], lw=1, ls=(0, (4, 3)), zorder=1)
+    ax.plot(hours, ours, color=c["bellman"], lw=2, zorder=2, solid_joinstyle="round")
+    for h, gain, rank, third in FINAL_DAYS:
+        ax.plot(h, third, "o", ms=9, color=c["chase"], mec=c["surface"], mew=2, zorder=3)
+        ax.plot(h, gain, "o", ms=9, color=c["bellman"], mec=c["surface"], mew=2, zorder=4)
+        ax.annotate(f"{third:+.1f}%", (h, third), xytext=(0, 10), textcoords="offset points", ha="center",
+                    color=c["muted"], fontsize=10)
+        label, dx, dy, ha = {71: ("71st, last", -9, -6, "right"), 67: ("67th", 4, 24, "left")}.get(
+            rank, (f"{rank}th", 9, -4, "left"))                        # placed clear of the line
+        ax.annotate(label, (h, gain), xytext=(dx, dy), textcoords="offset points", ha=ha, va="top",
+                    color=c["text"], fontsize=11, fontweight="bold")
+    ax.annotate("all in on ETH,\nMonday 08:31", (BOUGHT_H, 0), xytext=(4, 22), textcoords="offset points", ha="left",
+                color=c["text"], fontsize=10)
+    ax.set_xlim(0, 128)
+    ax.set_ylim(-13, 9.5)
+    ax.set_xticks([12, 36, 60, 84, 108])
+    ax.set_xticklabels(["Mon Dec 14", "Tue", "Wed", "Thu", "Fri"], color=c["muted"], fontsize=9.5)
+    ax.set_yticks([-10, -5, 0, 5])
+    ax.set_yticklabels(["-10%", "-5%", "$1M", "+5%"], color=c["muted"], fontsize=9.5)
+    ax.grid(axis="y", color=c["grid"], lw=1)
+    ax.set_axisbelow(True)
+    ax.tick_params(length=0)
+    for side in ax.spines.values():
+        side.set_visible(False)
+    handles = [plt.Line2D([], [], marker="o", lw=2, ms=9, color=c["bellman"], mec=c["surface"], mew=2),
+               plt.Line2D([], [], marker="o", ls="", ms=9, color=c["chase"], mec=c["surface"], mew=2)]
+    fig.legend(handles, ["Our account, with our rank of 71 at the end of each day", "Third best rival: the bar for the podium"],
+               loc="upper left", ncol=2, frameon=False, labelcolor=c["text"], bbox_to_anchor=(0.005, 1.0),
+               handletextpad=0.5, columnspacing=3)
+    fig.text(0.005, 0.012, "Dots: the recorded leaderboard at 23:50 Polish time with open loans subtracted (within about 0.3%). "
+             "Line: ETH's price on Coinbase.", color=c["muted"], fontsize=9)
+    fig.subplots_adjust(left=0.062, right=0.99, top=0.88, bottom=0.14)
+    fig.savefig(path, format="svg", transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
 def draw(mode: str, path: str) -> None:
     c = THEMES[mode]
     plt.rcParams.update({"svg.fonttype": "none", "font.family": "sans-serif",
@@ -168,6 +222,7 @@ def draw(mode: str, path: str) -> None:
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     for mode in THEMES:
-        for name, make in ((f"policy-{mode}.png", draw_policy), (f"backtest-{mode}.svg", draw)):
+        for name, make in ((f"policy-{mode}.png", draw_policy), (f"final-{mode}.svg", draw_final),
+                           (f"backtest-{mode}.svg", draw)):
             make(mode, os.path.join(here, name))
             print(f"wrote docs/img/{name}")

@@ -1,12 +1,11 @@
 # Lessons from Trade'M 2026
 
-**Result:** 11th of about 67 teams in the final (Dec 14 to 18, 2026). The elimination round was
-cancelled on Dec 11 and every registered team played the final. The bot ran the Bellman
-controller (`watch`, the default strategy) for the whole final.
+**Result:** 11th of 71 teams in the final (Dec 14 to 18, 2026). The elimination round was cancelled on
+Dec 11 and every registered team played the final. The bot started on Monday at 08:31, bought ETH with
+the whole account and held it to the end: see [the final, day by day](FINAL.md).
 
-The finals logs have not been analysed yet (`python bot.py postmortem` does it), so this list draws on what we measured and fixed during the
-elimination and the preparation for the final (see [RESEARCH.md](RESEARCH.md),
-[STRATEGY.md](STRATEGY.md) and [research/](../research/README.md)).
+This list draws mostly on what we measured and fixed during the elimination and the preparation for the
+final (see [RESEARCH.md](RESEARCH.md), [STRATEGY.md](STRATEGY.md) and [research/](../research/README.md)).
 
 ## 1. Measure the platform, do not trust its text
 
@@ -57,8 +56,8 @@ tested predicts the direction of BTC or ETH over hours to days after costs.
 
 Tested again on a field rebuilt from the real teams, the controller reached the podium in 4% to 8%
 of rounds, the same as simply holding ETH (6% to 7%) within the noise. The 49% podium chance in our
-backtest measured how weak the simulated rivals were, not how strong the bot was. During the final
-itself ETH fell as much as 11% and still ended 3% up.
+backtest measured how weak the simulated rivals were, not how strong the bot was. The final agreed: the
+bot held ETH all week and finished where ETH took it, 11th, with the podium 4 points away.
 
 **Next time:** calibrate the simulated field on real leaderboard data from day one, plan for the
 real bar, and take full-size, contrarian risk early, when a gap can still be closed.
@@ -71,4 +70,5 @@ bot in advice-only mode, and two copies running at once would have traded the sa
 
 **Next time:** one machine and one copy (the `bot.lock` guard), sleep off, QuickEdit off, the
 Discord status every 4 hours so that silence means trouble, and a look at the first lines after
-every restart (LIVE, the right round and goal).
+every restart (LIVE, the right round and goal). Start the bot before the round opens, not eight hours in,
+and have it save every plan to a file: we can show what it did in the final, but not why.
