@@ -76,6 +76,6 @@ silence meant nothing, and its position and odds, sent every 4 hours, reached no
 
 **Next time:** one machine and one copy (the `bot.lock` guard), sleep off, QuickEdit off, and a look
 at the first lines after every restart (LIVE, the right round and goal). Test the alarm after every
-move to a new machine: no trading until the "watch started" message has arrived, and a bot without a
-webhook should say so loudly at startup. Start it before the round opens, not eight hours in, and have
-it save every plan to a file: we can show what it did in the final, but not why.
+move to a new machine: no trading until the "watch started" message has arrived (the bot now prints a
+loud warning at startup when it cannot be delivered). Start it before the round opens, not eight hours
+in, and have it save every plan to a file: we can show what it did in the final, but not why.

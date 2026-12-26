@@ -36,8 +36,10 @@ class Alerter:
             resp = self.session.post(self.url, json={"content": f"**Monte Carlo Casino** | {text}"[:1900]}, timeout=10)
             ok = resp.status_code < 300
         except Exception as exc:
-            log.warning("discord alert failed: %s", exc)
+            log.warning("discord alert failed: %s", type(exc).__name__)     # its text holds the secret address
             return False
+        if not ok:
+            log.warning("discord alert refused: HTTP %s", resp.status_code)
         if ok and key is not None:
             self._last[key] = now
         return ok

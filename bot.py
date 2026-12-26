@@ -706,6 +706,20 @@ def _rule_value(acc, cb, max_dev: float) -> float:
     return value
 
 
+def _announce_start(alerter, text: str) -> None:
+    """Send the "watch started" message, and say loudly when nobody will get it: a silent Discord
+    must mean trouble, not a webhook that was never copied (docs/LESSONS.md, lesson 6)."""
+    if alerter.send(text):
+        return
+    if alerter.enabled:
+        print("!! DISCORD DOES NOT WORK: the 'Watch started' message was not delivered, so do not count on any "
+              "alert.\n!! Check DISCORD_WEBHOOK_URL in the .env file and your internet, then start the bot again.\n")
+    else:
+        print("!! DISCORD IS OFF: no webhook is set, so nobody will be told about trades, errors or a dead bot.\n"
+              "!! Put DISCORD_WEBHOOK_URL=... in the .env file in this folder (git does not copy that file to a new "
+              "computer), then start the bot again.\n")
+
+
 def cmd_watch_lockin(args) -> None:
     from tradem import chase
     from tradem.history import RankingRecorder
@@ -724,7 +738,7 @@ def cmd_watch_lockin(args) -> None:
     mode = ("LIVE" if args.live else "dry run") if args.auto else "advice only"
     print(f"Chase-and-lock: {direction} ETH until ${level:,.2f} (+{lock_gain:.2%}), then cash. "
           f"Round: {args.round}. Every {interval}s ({mode}). State: {state.mode}. Ctrl+C to stop.\n")
-    alerter.send(f"Watch started: {direction} ETH until ${level:,.2f}, then cash ({mode}).")
+    _announce_start(alerter, f"Watch started: {direction} ETH until ${level:,.2f}, then cash ({mode}).")
     last_rank_check, rank_txt = 0.0, ""
     last_state, last_print = None, 0.0
     pause_until = 0.0          # after a failed attempt, do not open new positions for a while
@@ -1211,7 +1225,7 @@ def cmd_watch_bellman(args) -> None:
           f"{' (1st place)' if k == 1 else ''}, re-planned every "
           f"{args.replan:g} min. Round: {round_name} (then the next round by itself). "
           f"Checks every {interval}s ({mode}). Ctrl+C to stop.\n")
-    alerter.send(f"Watch started: Bellman controller for the top {k} ({mode}).")
+    _announce_start(alerter, f"Watch started: Bellman controller for the top {k} ({mode}).")
     if not args.auto or not args.live:
         print("!! " + ("ADVICE ONLY" if not args.auto else "DRY RUN") + ": this run does NOT trade. "
               "To trade, start it with: python bot.py watch --auto --live\n")
@@ -1389,7 +1403,7 @@ def _cmd_watch_optimizer(args) -> None:
     trading = "LIVE" if args.live else "dry run"
     print(f"Watching every {args.interval or 600}s. Auto-trading: {'on (' + trading + ')' if args.auto else 'off'}. "
           f"Discord alerts: {'on' if alerter.enabled else 'off'}. Ctrl+C to stop.\n")
-    alerter.send(f"Watch started ({args.round}, auto-trading {'on, ' + trading if args.auto else 'off'}).")
+    _announce_start(alerter, f"Watch started ({args.round}, auto-trading {'on, ' + trading if args.auto else 'off'}).")
     last_trade, last_best, last_inside = 0.0, None, None
     while True:
         has_loan = False

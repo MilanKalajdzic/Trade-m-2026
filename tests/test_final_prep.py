@@ -248,11 +248,14 @@ def test_exact_buyback_buys_the_coins_owed_and_falls_back_when_refused(tmp_path,
 
 
 class _Alerts:
+    enabled = True
+
     def __init__(self):
         self.sent = []
 
     def send(self, msg, key=None, cooldown_s=None):
         self.sent.append(msg)
+        return True
 
 
 def test_value_check_alerts_after_two_gaps_in_a_row(tmp_path, monkeypatch):

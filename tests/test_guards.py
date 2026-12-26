@@ -111,11 +111,14 @@ def test_guard_mode_defaults_to_observation(monkeypatch):
 
 
 class _Alerts:
+    enabled = True
+
     def __init__(self):
         self.sent = []
 
     def send(self, msg, key=None, cooldown_s=None):
         self.sent.append(msg)
+        return True
 
 
 def _args(mode):

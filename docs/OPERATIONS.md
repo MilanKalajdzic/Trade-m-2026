@@ -124,6 +124,9 @@ In your Discord server: Server Settings, Integrations, Webhooks, New Webhook, co
 put it in `.env` as `DISCORD_WEBHOOK_URL=...`. `watch` then posts when the best position
 changes, when we cross the cutoff, every trade, short warnings near midnight, and errors.
 
+git does not copy `.env`, so set the webhook again on every new computer. If the first message cannot be
+delivered, `watch` prints `!! DISCORD IS OFF` or `!! DISCORD DOES NOT WORK` when it starts, and still runs.
+
 ## Running it 24/7
 
 Each round runs 120 hours straight, so the bot must not stop.
@@ -161,6 +164,6 @@ final, how ties are ranked, and whether the accounts are reset for the finals. N
 
 ## Tests
 
-`python -m pytest` runs 290 tests offline: login and retries, trade planning, shorts and the
+`python -m pytest` runs 297 tests offline: login and retries, trade planning, shorts and the
 night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
 signals, events, alerts, the safety guards and the backtest.

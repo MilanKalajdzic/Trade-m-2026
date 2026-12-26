@@ -1,5 +1,7 @@
 import pytest
 
+import bot
+
 from tests.fakes import FakeResponse, FakeSession
 from tradem.alerts import Alerter
 from tradem.autopilot import Settings, decide, sleep_seconds
@@ -69,3 +71,39 @@ def test_already_in_position_is_not_a_trade():
 def test_urgent_gain_skips_the_cooldown():
     assert decide(Allocation("Cash", 0.0, 0.0), 0.40, False, 600, 5, AUTO).kind == "rebalance"
     assert decide(Allocation("Cash", 0.0, 0.0), 0.08, False, 600, 5, AUTO).kind == "none"
+
+
+SECRET = "https://discord.example/api/webhooks/123/very-secret-token"
+
+
+def test_a_failed_alert_is_logged_without_the_secret_address(caplog):
+    """The webhook address is a password: anyone who has it can post. Consoles get pasted into chats."""
+    def refused(m, u, k):
+        raise ConnectionError(f"Max retries exceeded with url: {u}")
+    assert not Alerter(SECRET, session=FakeSession(refused)).send("x")
+    assert not Alerter(SECRET, session=FakeSession(lambda m, u, k: FakeResponse(404, None))).send("x")
+    assert "ConnectionError" in caplog.text and "404" in caplog.text
+    assert "secret-token" not in caplog.text
+
+
+@pytest.mark.parametrize("alerter, warning", [
+    (Alerter(""), "DISCORD IS OFF"),
+    (Alerter(SECRET, session=FakeSession(lambda m, u, k: FakeResponse(404, None))), "DISCORD DOES NOT WORK"),
+    (Alerter(SECRET, session=FakeSession(lambda m, u, k: FakeResponse(204, None))), None),
+])
+def test_start_warns_when_nobody_will_get_the_alerts(alerter, warning, capsys):
+    bot._announce_start(alerter, "Watch started.")
+    out = capsys.readouterr().out
+    assert (warning in out and "DISCORD_WEBHOOK_URL" in out) if warning else out == ""
+    assert "secret-token" not in out
+
+
+@pytest.mark.parametrize("strategy", ["bellman", "lockin", "optimizer"])
+def test_every_watch_mode_warns_at_start_without_a_webhook(strategy, monkeypatch, tmp_path, capsys):
+    from tests.test_bellman import IdleField
+    from tests.test_watch import run_cycles
+    monkeypatch.setattr(bot, "Alerter", lambda *a, **k: Alerter(""))
+    monkeypatch.setattr(bot, "_context", lambda cb: bot.engine.fallback_context())
+    monkeypatch.setattr(bot, "_advise_once", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("not under test")))
+    run_cycles(monkeypatch, tmp_path, IdleField(fee=0.001), [lambda p: None], argv_extra=["--strategy", strategy])
+    assert capsys.readouterr().out.count("DISCORD IS OFF") == 1
