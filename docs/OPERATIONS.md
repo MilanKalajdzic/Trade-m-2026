@@ -56,7 +56,7 @@ With your login:
 | `python bot.py rebalance --btc 0 --eth 1` | Plans trades to reach those weights. Add `--live` to send. |
 | `python bot.py short --coin ETH --weight 0.5` | Borrows and sells ETH worth 50% of the portfolio. Add `--live`. |
 | `python bot.py cover` | Buys back and repays the open short. Add `--live`. |
-| `python bot.py watch` | Runs the **Bellman controller**: every hour it re-plans from the live leaderboard (prints the chance of the top K for each position: short, half short, cash, half long, long), every minute it acts on the plan. Closes shorts before midnight, moves on from the elimination to the finals by itself. Records the full leaderboard, sends Discord alerts. It plays for the top 20 in the elimination (to qualify) and for 1st place in the finals; it re-plans every 15 minutes (`--replan`). `--loan-correction off` reads other teams' leaderboard values as shown instead of subtracting their open loans. With Discord set up it posts a status (value, position, chance, rank, time left) every 4 hours (`--status-every`, 0 for none). `--strategy lockin` runs the simpler chase-and-lock (`--direction`, `--target`), `--strategy optimizer` the Monte Carlo optimizer. |
+| `python bot.py watch` | Runs the **Bellman controller**: every 15 minutes (`--replan`) it re-plans from the live leaderboard (prints the chance of the top K for each position: short, half short, cash, half long, long), every minute it acts on the plan. Closes shorts before midnight, moves on from the elimination to the finals by itself. Records the full leaderboard, sends Discord alerts. It plays for the top 20 in the elimination (to qualify) and for 1st place in the finals; it re-plans every 15 minutes (`--replan`). `--loan-correction off` reads other teams' leaderboard values as shown instead of subtracting their open loans. With Discord set up it posts a status (value, position, chance, rank, time left) every 4 hours (`--status-every`, 0 for none). `--strategy lockin` runs the simpler chase-and-lock (`--direction`, `--target`), `--strategy optimizer` the Monte Carlo optimizer. |
 | `python bot.py record` | Only records the full leaderboard (use it when `watch` is not running). |
 | `python bot.py pricecheck` | Compares the platform's BTC/ETH prices with Coinbase for 10 minutes and reports how often and how long it spikes. No trades. |
 | `python bot.py watch --auto --live` | Also trades. |
@@ -117,6 +117,12 @@ so start `watch` (or `record`) before the round begins and keep it running on on
   platform's price is the last trade on any of 4 exchanges, one about 0.09% dearer).
 - **Logs:** `logs/trades.csv`, `logs/advice.csv`, `logs/field_*.csv`. They contain wallet ids
   and are git-ignored.
+- **Plans:** `logs/plans.jsonl` records what the Bellman controller wanted and why, one JSON object per
+  line. A `plan` row at every re-plan (15 minutes by default) has the chance of the goal for each
+  position, the value needed to make it (also if ETH falls, stays flat or rises) and how many rivals
+  seem to be long, short or in cash. A `step` row appears only when the bot changes its mind, with the
+  reason, and with `held_back` when an error or a guard stopped it from adding risk. `mode` says whether
+  the run could trade at all. It contains no team names or ids.
 
 ## Discord alerts
 
@@ -164,6 +170,6 @@ final, how ties are ranked, and whether the accounts are reset for the finals. N
 
 ## Tests
 
-`python -m pytest` runs 297 tests offline: login and retries, trade planning, shorts and the
+`python -m pytest` runs 302 tests offline: login and retries, trade planning, shorts and the
 night guard, exposure estimation and loan correction, the optimizer, the Bellman controller,
 signals, events, alerts, the safety guards and the backtest.

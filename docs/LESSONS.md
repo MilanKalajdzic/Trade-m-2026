@@ -78,4 +78,5 @@ silence meant nothing, and its position and odds, sent every 4 hours, reached no
 at the first lines after every restart (LIVE, the right round and goal). Test the alarm after every
 move to a new machine: no trading until the "watch started" message has arrived (the bot now prints a
 loud warning at startup when it cannot be delivered). Start it before the round opens, not eight hours
-in, and have it save every plan to a file: we can show what it did in the final, but not why.
+in. And have it save every plan to a file: we can show what it did in the final, but not why (it now
+does, in `logs/plans.jsonl`).

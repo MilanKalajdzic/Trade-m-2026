@@ -138,7 +138,7 @@ Full write-ups: [docs/RESEARCH.md](docs/RESEARCH.md) (methods and numbers) and
 
 ## Engineering
 
-- **Offline tests** (297, run on Linux and Windows for every push) against a fake platform that answers like the real one: trade planning,
+- **Offline tests** (302, run on Linux and Windows for every push) against a fake platform that answers like the real one: trade planning,
   shorts and the nightly roll, exposure estimation and loan correction, the solver, the live
   decision rules, safety guards and the backtest harness.
 - **Safe by default.** Dry run unless `--live`, a `STOP` file kill switch, a price guard that
@@ -168,9 +168,10 @@ tradem/
   executor.py           orders from target weights, chunking, budget, kill switch
   guards.py             unattended-running guards
   client.py, engine.py  platform API client and account / field assembly
+  planlog.py            what the controller wanted and why, saved at every re-plan
   policy_map.py         the maps above, as text for the demo
   postmortem.py         a publishable report of a round from the bot's logs
-tests/                  297 tests, offline
+tests/                  302 tests, offline
 docs/                   strategy, research, lessons, operations manual, charts
 research/               experiments and platform measurements (guide in English, notes in Polish)
 ```
@@ -181,7 +182,7 @@ research/               experiments and platform measurements (guide in English,
 git clone https://github.com/MilanKalajdzic/Trade-m-2026
 cd Trade-m-2026
 pip install -r requirements.txt
-python -m pytest                 # 297 tests, offline
+python -m pytest                 # 302 tests, offline
 python bot.py demo               # the controller against 30 fake teams on live prices, with its map
 python bot.py league             # the controller vs simpler strategies on 285 historical rounds
 ```

@@ -981,8 +981,8 @@ def _best_position(chances, exposures, here: int) -> int:
 
 
 def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, rnd: dict, now: datetime, args,
-                   held: float | None = None):
-    """Solve the Bellman plan for the rest of the round from the live field."""
+                   held: float | None = None, plans=None):
+    """Solve the Bellman plan for the rest of the round from the live field (saved to plans, a PlanLog)."""
     import math as _math
     from tradem import bellman
     from tradem.events import extra_variance
@@ -1034,6 +1034,9 @@ def _bellman_solve(client, cb, acc, value: float, eth_exposure: float, k: int, r
           f"{stats.vol_eth_h * _math.sqrt(24):.1%}/day ({vol_src}), solved in {time.time() - t0:.1f}s"
           + (f", we are #{rank}" if rank else ""))
     print(f"  Chance of the top {k} if we switch now: {menu}  -> best: {bellman.position_name(plan.exposures[best])}")
+    if plans is not None:
+        plans.plan(plan, value, acc.prices["ETH"], held=current, best=best, goal=k, hours=hours, field=comps, m=m,
+                   cut=cut, rank=rank, teams=len(ranking), vol_day=stats.vol_eth_h * _math.sqrt(24))
     return plan, float(chances[best]), rank, len(ranking)
 
 
@@ -1208,9 +1211,10 @@ def _compliance_trade(client, acc, args, alerter) -> None:
 
 
 def cmd_watch_bellman(args) -> None:
-    """Bellman controller: re-solve the plan every hour from the live field, act on it every minute."""
+    """Bellman controller: re-solve the plan every --replan minutes from the live field, act on it every minute."""
     from tradem import bellman, chase
     from tradem.history import RankingRecorder
+    from tradem.planlog import PlanLog
 
     client = engine.make_client()
     cb = Coinbase(timeout=5)
@@ -1237,6 +1241,7 @@ def cmd_watch_bellman(args) -> None:
     complied: dict = {}     # round start -> True once we have a trade in that round (rules Sec. 4(4))
     loan_alerts: dict = {}  # loan id -> coins added by the platform that we already reported
     guards = _LoopGuards(args, alerter)
+    plans = PlanLog(LOG_DIR, mode, round_name)      # logs/plans.jsonl: what the plan wanted, and why
     gap_state: dict = {}    # value check: the last leaderboard time and the sign of the last gap
     while True:
         stalled = time.time() - last_cycle - interval
@@ -1257,6 +1262,7 @@ def cmd_watch_bellman(args) -> None:
             name, quiet = engine.active_round(args.round, now)
             if name != round_name:
                 round_name, rnd, plan = name, ROUNDS[name], None
+                plans.round = name
                 k = rnd["goal_rank"] if name != args.round or not args.goal_rank else args.goal_rank
                 print(f"  The {name} round is next: now playing for the top {k}.")
                 alerter.send(f"Moved on to the {name} round (top {k}).")
@@ -1272,7 +1278,7 @@ def cmd_watch_bellman(args) -> None:
                     acc = _account(client)
             if not round_over and (plan is None or time.time() - plan_t0 >= args.replan * 60):
                 plan, p_best, rank, n_teams = _bellman_solve(client, cb, acc, value, eth_exposure, k, rnd, now, args,
-                                                             held=held)
+                                                             held=held, plans=plans)
                 plan_t0 = time.time()
                 _check_value_gap(acc, alerter, gap_state)
                 rank_txt = f"  rank {rank}/{n_teams}" if rank else ""
@@ -1308,6 +1314,7 @@ def cmd_watch_bellman(args) -> None:
                 print(f"{datetime.now():%H:%M:%S}  {tag}${value:,.2f}  ETH {eth_exposure:+.0%}{rank_txt}  "
                       f"P(top {k}) {chance}  {reason}")
                 last_shown, last_print = shown, time.time()
+            plans.step(step, acc.prices["ETH"], value, reason=reason)
             if step.action in ("switch", "roll_close"):
                 if not args.auto:
                     key = (step.action, step.target)
@@ -1315,9 +1322,11 @@ def cmd_watch_bellman(args) -> None:
                         alerter.send(f"Plan says: {step.reason} (auto-trading is off).")
                         cmd_watch_bellman._last_alert = key
                 elif step.action == "switch" and time.time() < pause_until and _adds_risk(step):
-                    pass                         # after an error: no new risk for 5 minutes (reducing it is fine)
+                    # after an error: no new risk for 5 minutes (reducing it is fine)
+                    plans.step(step, acc.prices["ETH"], value, held_back="paused for 5 minutes after an error")
                 elif step.action == "switch" and _adds_risk(step) and guards.blocks_new_risk(time.time()):
-                    pass                         # a guard tripped (enforce mode): no new risk for a while
+                    # a guard tripped (enforce mode): no new risk for a while
+                    plans.step(step, acc.prices["ETH"], value, held_back="a guard tripped (guards.jsonl)")
                 else:
                     _bellman_execute(client, acc, step, args, alerter)
                     gap_state["traded"] = time.time()

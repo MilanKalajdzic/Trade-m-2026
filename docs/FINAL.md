@@ -36,7 +36,7 @@ and nothing in loans.
 - **Hardly anyone else was fully in ETH.** On Monday we had lost about what ETH had lost, and every other
   team had lost less. Against a field like that the controller's plan when behind is to go long, because it
   is the one bet the others do not have (the left map in the [README](../README.md#how-it-works)). That
-  fits what it did, but the bot did not save its plans to a file, so it is our reading, not a record.
+  fits what it did, but the bot did not save its plans to a file at the time, so it is our reading, not a record.
 - **The podium needed something else.** The third best rival was up every single night, including the two
   when ETH was down 7% and 8%, so whoever stood there was not simply holding ETH.
 - **We started late.** The bot came online at 08:31, eight and a half hours into the round. ETH bought at
